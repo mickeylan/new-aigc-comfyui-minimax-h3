@@ -5,6 +5,7 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import DirectorSourcePanel from './DirectorSourcePanel';
 import { snapshotDirectorSource } from './directorSource';
+import { encodeExecutionDraft } from './executionDraftFile';
 
 let root: Root | undefined; let host: HTMLDivElement | undefined;
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); vi.unstubAllGlobals(); });
@@ -183,6 +184,94 @@ async function executionFixture() {
     entities: [{ id: 'door', label: '门', count: 1, objectIds: ['door'], basis: { kind: 'fact', start: 2, end: 3, quote: '门' } }], relations: [], unresolved: [] };
   return { apply, review, fetcher };
 }
+it('stages explicit source-role bindings through checked resources and existing undo without scene or model calls', async () => {
+  const scene = { ...sourceScene, character_roles_set: true, visible_characters: '甲', characters: '甲，画外乙' };
+  const plan = { source_hash: 'hash', context_revision: 'resources', bindings: [], blockers: ['原动作仍待修'] };
+  const apply = vi.fn();
+  const fetcher = vi.fn(async (url: any) => {
+    if (url === '/api/projects') return response([{ id: 1, title: '项目' }]);
+    if (url.endsWith('/studio-execution/source')) return response({ source_hash: 'hash', source: { scene, shots: [sourceShot] } });
+    if (url.endsWith('/studio-execution/plan')) return response({ plan, persisted: false, applied: false });
+    if (url.endsWith('/shots')) return response([sourceShot]);
+    return response({ scenes: [scene] });
+  });
+  await mount(fetcher, { onApplyExecution: apply, captureExecutionContext: async () => ({ revision: 'resources', assets: [{ id: 'object:actor', name: '演员', clips: [] }], objects: [{ id: 'actor', name: '技术演员', asset_id: 'object:actor', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }] }) });
+  await choose('导演来源项目', '1'); await choose('导演来源场次', '2'); await read();
+  await clickText('生成待审3D执行草稿（文本模型）');
+  await clickText('检查当前3D执行资源（不调用模型）');
+  await clickText('修订执行草稿（本地，不调用模型）');
+  expect(host!.querySelector('[aria-label="执行角色 画外乙 对象"]')).toBeNull();
+  const calls = fetcher.mock.calls.length;
+  await choose('执行角色 甲 对象', 'actor');
+  expect(currentPlan()).toEqual(plan); // Only the editing buffer has changed.
+  await clickText('暂存修订并重新审阅（不应用）');
+  expect(currentPlan()).toEqual({ ...plan, bindings: [{ character: '甲', object_id: 'actor' }] });
+  expect(applicationButton().disabled).toBe(true); expect(apply).not.toHaveBeenCalled();
+  expect(fetcher).toHaveBeenCalledTimes(calls);
+  await clickText(undoLabel); expect(currentPlan()).toEqual(plan);
+});
+
+it('stages an attached action clip selection through the real JSON buffer and undo without applying', async () => {
+  const scene = { ...sourceScene, characters: '甲' };
+  const plan = { source_hash: 'hash', context_revision: 'resources', bindings: [{ character: '甲', object_id: 'actor' }], blockers: ['语义未验收'], shots: [{ shot_id: 9, execution: { version: 1, actors: [{ targetId: 'actor', targetName: '技术演员', beats: [{ start: 0, end: 3, from: { x: 0, z: 0 }, to: { x: 1, z: 0 }, yaw: 0, animation: { index: 0, name: 'old', duration: 1 } }] }] } }] };
+  const apply = vi.fn();
+  const fetcher = vi.fn(async (url: any) => {
+    if (url === '/api/projects') return response([{ id: 1, title: '项目' }]);
+    if (url.endsWith('/studio-execution/source')) return response({ source_hash: 'hash', source: { scene, shots: [sourceShot] } });
+    if (url.endsWith('/studio-execution/plan')) return response({ plan, persisted: false, applied: false });
+    if (url.endsWith('/shots')) return response([sourceShot]);
+    return response({ scenes: [scene] });
+  });
+  await mount(fetcher, { onApplyExecution: apply, captureExecutionContext: async () => ({ revision: 'resources', assets: [{ id: 'object:actor', name: '演员', clips: [{ id: '0:clip', name: 'selected', duration: 1.25 }] }], objects: [{ id: 'actor', name: '技术演员', asset_id: 'object:actor', position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] }] }) });
+  await choose('导演来源项目', '1'); await choose('导演来源场次', '2'); await read();
+  await clickText('生成待审3D执行草稿（文本模型）'); await clickText('检查当前3D执行资源（不调用模型）');
+  await clickText('修订执行草稿（本地，不调用模型）');
+  const calls = fetcher.mock.calls.length;
+  await choose('镜9 对象actor 动作段1 片段', '0'); expect(currentPlan()).toEqual(plan);
+  await clickText('暂存修订并重新审阅（不应用）');
+  const expected = structuredClone(plan); expected.shots[0].execution.actors[0].beats[0].animation = { index: 0, name: 'selected', duration: 1.25 };
+  expect(currentPlan()).toEqual(expected); expect(applicationButton().disabled).toBe(true);
+  expect(fetcher).toHaveBeenCalledTimes(calls); expect(apply).not.toHaveBeenCalled();
+  await clickText(undoLabel); expect(currentPlan()).toEqual(plan);
+});
+
+it('stages an explicit root path edit through the panel, preserving source, time and blockers then undoes it without application', async () => {
+  const scene = { ...sourceScene, characters: '甲' };
+  const beat = { start: 0, end: 3, sourceIndex: 0, from: { x: 0, z: 0 }, to: { x: 1, z: 0 }, yaw: 0, animation: { index: 0, name: 'walk', duration: 4 }, timing: { sourceIn: .1, rate: .5 } };
+  const plan = { source_hash: 'hash', context_revision: 'resources', bindings: [{ character: '甲', object_id: 'actor' }], blockers: ['语义未验收'], shots: [{ shot_id: 9, duration: 3, execution: { version: 1, actors: [{ targetId: 'actor', targetName: '技术演员', beats: [beat] }] } }] };
+  const apply = vi.fn();
+  const fetcher = vi.fn(async (url: any) => {
+    if (url === '/api/projects') return response([{ id: 1, title: '项目' }]);
+    if (url.endsWith('/studio-execution/source')) return response({ source_hash: 'hash', source: { scene, shots: [sourceShot] } });
+    if (url.endsWith('/studio-execution/plan')) return response({ plan, persisted: false, applied: false });
+    if (url.endsWith('/shots')) return response([sourceShot]);
+    return response({ scenes: [scene] });
+  });
+  await mount(fetcher, { onApplyExecution: apply, captureExecutionContext: async () => ({ revision: 'resources', assets: [{ id: 'object:actor', name: '演员', clips: [{ id: '0:clip', name: 'walk', duration: 4 }] }], objects: [{ id: 'actor', name: '技术演员', asset_id: 'object:actor', position: [0,0,0], rotation: [0,0,0], scale: [1,1,1] }] }) });
+  await choose('导演来源项目', '1'); await choose('导演来源场次', '2'); await read();
+  await clickText('生成待审3D执行草稿（文本模型）'); await clickText('检查当前3D执行资源（不调用模型）');
+  await clickText('修订执行草稿（本地，不调用模型）'); const calls = fetcher.mock.calls.length;
+  await act(async () => { const el = host!.querySelector('[aria-label="镜9 对象actor 动作段1 终点X"]')!; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el,'2'); el.dispatchEvent(new Event('input',{bubbles:true})); });
+  expect(currentPlan()).toEqual(plan); await clickText('写入本段走位（仍须暂存）'); expect(currentPlan()).toEqual(plan);
+  await clickText('暂存修订并重新审阅（不应用）'); const expected = structuredClone(plan); expected.shots[0].execution.actors[0].beats[0].to.x = 2;
+  expect(currentPlan()).toEqual(expected); expect(applicationButton().disabled).toBe(true); expect(fetcher).toHaveBeenCalledTimes(calls); expect(apply).not.toHaveBeenCalled();
+  await clickText(undoLabel); expect(currentPlan()).toEqual(plan); expect(applicationButton().disabled).toBe(true);
+});
+it.each([false,true])('free interval editing preserves original source timeline lock=%s, and stages/undoes only explicit edits without calls',async locked=>{
+  const scene={...sourceScene,characters:'甲'},shot={...sourceShot,action_timeline:locked?[{start:0,end:3,subject:'甲',action:'行走',state:'',camera:''}]:[]};
+  const beat={start:0,end:3,from:{x:0,z:0},to:{x:1,z:0},yaw:0,animation:{index:0,name:'walk',duration:4},timing:{sourceIn:.1,rate:.5}};
+  const plan={source_hash:'hash',context_revision:'resources',bindings:[{character:'甲',object_id:'actor'}],blockers:['语义未验收'],shots:[{shot_id:9,duration:3,execution:{version:1,actors:[{targetId:'actor',targetName:'技术演员',beats:[beat]}]}}]};
+  const apply=vi.fn(),fetcher=vi.fn(async(url:any)=>{if(url==='/api/projects')return response([{id:1,title:'项目'}]);if(url.endsWith('/source'))return response({source_hash:'hash',source:{scene,shots:[shot]}});if(url.endsWith('/plan'))return response({plan,persisted:false,applied:false});if(url.endsWith('/shots'))return response([shot]);return response({scenes:[scene]});});
+  await mount(fetcher,{onApplyExecution:apply,captureExecutionContext:async()=>({revision:'resources',assets:[{id:'object:actor',name:'演员',clips:[{id:'0:clip',name:'walk',duration:4}]}],objects:[{id:'actor',name:'技术演员',asset_id:'object:actor',position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]}]})});
+  await choose('导演来源项目','1');await choose('导演来源场次','2');await read();await clickText('生成待审3D执行草稿（文本模型）');await clickText('检查当前3D执行资源（不调用模型）');await clickText('修订执行草稿（本地，不调用模型）');const calls=fetcher.mock.calls.length;
+  const fieldset=host!.querySelector('[aria-label="镜9 对象actor 动作段1 区间修订"] fieldset')as HTMLFieldSetElement;expect(fieldset.disabled).toBe(locked);
+  if(locked){expect(host!.textContent).toContain('区间只读');await act(async()=>fieldset.querySelector('button')!.click());expect(currentPlan()).toEqual(plan);}
+  else {
+    for(const [label,value]of [['开始','.5'],['结束','2.5']])await act(async()=>{const e=host!.querySelector(`[aria-label="镜9 对象actor 动作段1 区间${label}秒"]`)!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));});
+    expect(currentPlan()).toEqual(plan);await clickText('写入本段起止秒（仍须暂存）');expect(currentPlan()).toEqual(plan);await clickText('暂存修订并重新审阅（不应用）');const expected=structuredClone(plan);Object.assign(expected.shots[0].execution.actors[0].beats[0],{start:.5,end:2.5});expect(currentPlan()).toEqual(expected);expect(applicationButton().disabled).toBe(true);await clickText(undoLabel);expect(currentPlan()).toEqual(plan);
+  }
+  expect(fetcher).toHaveBeenCalledTimes(calls);expect(apply).not.toHaveBeenCalled();
+});
 async function preflightFixture() {
   const shot = { id: 9, scene_id: 2, order: 1, duration: 3, camera_movement: '固定', action_timeline: [] };
   const plan = { source_hash: 'hash', context_revision: 'resources', objects: [], bindings: [], assumptions: [], blockers: [], shots: [{ shot_id: 9, duration: 3, camera: { position: [1, 2, 5], target: [0, 1, 0], fov: 45 }, motion: null, evidence: [sourceScene.content], assumptions: [], blockers: [] }] };
@@ -200,6 +289,75 @@ async function preflightFixture() {
   await clickText('生成待审3D执行草稿（文本模型）');
   return { fetcher, capture, apply };
 }
+it('adds catalog and existing declarations from a deep-copied resource snapshot, stages once and undoes without requests or application', async () => {
+  const original = { source_hash:'hash',context_revision:'r',objects:[],bindings:[],shots:[],blockers:['语义未审阅'] };
+  const object = {id:'old',name:'实际旧布景',asset_id:'object:old',position:[10,0,10],rotation:[0,.3,0],scale:[1,1,1]};
+  const context = {revision:'r',objects:[object],assets:[{id:'object:old',name:'实际旧布景',clips:[]},{id:'catalog:test',name:'目录素材',clips:[]}]};
+  const capture=vi.fn(async()=>context), apply=vi.fn();
+  const fetcher=vi.fn(async(url:any)=>{
+    if(url==='/api/projects')return response([{id:1,title:'项目'}]);
+    if(url.endsWith('/studio-execution/source'))return response({source_hash:'hash',source:{scene:sourceScene,shots:[sourceShot]}});
+    if(url.endsWith('/studio-execution/plan'))return response({plan:original,persisted:false,applied:false});
+    if(url.endsWith('/shots'))return response([sourceShot]);return response({scenes:[sourceScene]});
+  });
+  await mount(fetcher,{captureExecutionContext:capture,onApplyExecution:apply});
+  await choose('导演来源项目','1');await choose('导演来源场次','2');await read();await clickText('生成待审3D执行草稿（文本模型）');
+  await clickText('检查当前3D执行资源（不调用模型）');object.position[0]=999;object.name='后来原位变化';
+  await clickText('修订执行草稿（本地，不调用模型）');const calls=fetcher.mock.calls.length, captures=capture.mock.calls.length;
+  await choose('加入布景 来源','existing');await choose('加入布景 资源','old');await clickText('加入布景声明（仍须暂存）');expect(currentPlan()).toEqual(original);
+  await choose('加入布景 来源','catalog');await choose('加入布景 资源','catalog:test');
+  for(const [label,v] of [['新ID','new'],['新名称','人工布景']])await act(async()=>{const el=host!.querySelector(`[aria-label="加入布景 ${label}"]`)!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(el,v);el.dispatchEvent(new Event('input',{bubbles:true}));});
+  await clickText('加入布景声明（仍须暂存）');await clickText('暂存修订并重新审阅（不应用）');
+  const p:any=currentPlan();expect(p.objects).toEqual([{...object,name:'实际旧布景',position:[10,0,10]},{id:'new',name:'人工布景',asset_id:'catalog:test',position:[0,0,0],rotation:[0,0,0],scale:[1,1,1]}]);
+  expect(p.blockers).toEqual(original.blockers);expect(applicationButton().disabled).toBe(true);expect(fetcher).toHaveBeenCalledTimes(calls);expect(capture).toHaveBeenCalledTimes(captures);expect(apply).not.toHaveBeenCalled();
+  await clickText(undoLabel);expect(currentPlan()).toEqual(original);
+});
+it('stages object transforms in the real buffer without changing assets or confirming application, and undoes exactly', async () => {
+  const f = await preflightFixture(); await clickText('修订执行草稿（本地，不调用模型）');
+  const original: any = structuredClone(currentPlan()); original.objects = [{ id:'set',name:'布景',asset_id:'catalog:test',position:[30,0,30],rotation:[0,0,0],scale:[1,1,1] }];
+  await editExecutionJSON(JSON.stringify(original)); await clickText('暂存修订并重新审阅（不应用）');
+  await clickText('修订执行草稿（本地，不调用模型）'); const calls=f.fetcher.mock.calls.length;
+  await choose('布景修订 对象','set');
+  await act(async()=>{const el=host!.querySelector('[aria-label="布景修订 位置X"]')!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(el,'35');el.dispatchEvent(new Event('input',{bubbles:true}));});
+  expect(currentPlan()).toEqual(original); await clickText('写入布景变换（仍须暂存）'); expect(currentPlan()).toEqual(original);
+  await clickText('暂存修订并重新审阅（不应用）'); const expected=structuredClone(original);expected.objects[0].position[0]=35;
+  expect(currentPlan()).toEqual(expected);expect(applicationButton().disabled).toBe(true);expect(f.fetcher).toHaveBeenCalledTimes(calls);expect(f.apply).not.toHaveBeenCalled();
+  await clickText(undoLabel);expect(currentPlan()).toEqual(original);expect(applicationButton().disabled).toBe(true);
+});
+it('stages fixed camera and new motion track through the real editor buffer and restores the original plan with undo', async () => {
+  const f = await preflightFixture(); const original = structuredClone(currentPlan());
+  await clickText('修订执行草稿（本地，不调用模型）'); const calls = f.fetcher.mock.calls.length;
+  await choose('机位编辑 镜头', '9'); await choose('机位编辑 目标', 'static');
+  const input = async (label: string, value: string) => act(async () => {
+    const el = host!.querySelector(`[aria-label="机位编辑 ${label}"]`)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await input('视角度', '50'); expect(currentPlan()).toEqual(original);
+  await clickText('写入机位声明（仍须暂存）'); expect(currentPlan()).toEqual(original);
+  await choose('机位编辑 镜头', '9'); await choose('机位编辑 目标', 'create');
+  await input('位置Z', '3'); await clickText('写入机位声明（仍须暂存）');
+  await clickText('暂存修订并重新审阅（不应用）');
+  const edited: any = currentPlan(); expect(edited.shots[0].camera.fov).toBe(50);
+  expect(edited.shots[0].execution.camera.keys).toEqual([
+    { at: 0, position: [1,2,5], target: [0,1,0], fov: 50 },
+    { at: 3, position: [1,2,3], target: [0,1,0], fov: 50 },
+  ]);
+  expect(f.fetcher).toHaveBeenCalledTimes(calls); expect(f.apply).not.toHaveBeenCalled(); expect(applicationButton().disabled).toBe(true);
+  await clickText(undoLabel); expect(currentPlan()).toEqual(original); expect(applicationButton().disabled).toBe(true);
+});
+it('inserts, retimes and deletes camera middle keys in the real buffer, stages once and undoes exact original without network or apply',async()=>{
+  const f=await preflightFixture(),original=structuredClone(currentPlan());await clickText('修订执行草稿（本地，不调用模型）');const calls=f.fetcher.mock.calls.length;
+  const input=async(label:string,value:string)=>act(async()=>{const e=host!.querySelector(`[aria-label="机位编辑 ${label}"]`)!;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event('input',{bubbles:true}));});
+  const target=async(mode:string)=>{await choose('机位编辑 镜头','9');await choose('机位编辑 目标',mode);};
+  await target('create');await input('位置Z','3');await clickText('写入机位声明（仍须暂存）');
+  await target('insert:0');await input('时刻秒','1');for(const [label,value]of [['位置X','5'],['位置Y','3'],['位置Z','4'],['目标X','0'],['目标Y','1'],['目标Z','0'],['视角度','50']])await input(label,value);await clickText('写入机位声明（仍须暂存）');
+  await target('retime:1');await input('时刻秒','1.5');await clickText('写入机位声明（仍须暂存）');
+  expect(JSON.parse(host!.querySelector<HTMLTextAreaElement>('[aria-label="人工执行草稿 JSON"]')!.value).shots[0].execution.camera.keys[1]).toEqual({at:1.5,position:[5,3,4],target:[0,1,0],fov:50});
+  await target('delete:1');await clickText('写入机位声明（仍须暂存）');expect(currentPlan()).toEqual(original);
+  await clickText('暂存修订并重新审阅（不应用）');expect((currentPlan()as any).shots[0].execution.camera.keys.map((k:any)=>k.at)).toEqual([0,3]);expect(f.fetcher).toHaveBeenCalledTimes(calls);expect(f.apply).not.toHaveBeenCalled();expect(applicationButton().disabled).toBe(true);
+  await clickText(undoLabel);expect(currentPlan()).toEqual(original);
+});
 it('preflights real adaptation without applying, re-reading GET only and clearing report on editing', async () => {
   const f = await preflightFixture(); const calls = f.fetcher.mock.calls.length;
   await acknowledge(); await clickText('预检执行草稿（不应用）');
@@ -539,4 +697,59 @@ it('rejects a scene changed during the separate API reads', async () => {
   }));
   await choose('导演来源项目', '1'); await choose('导演来源场次', '2'); await read();
   expect(host!.textContent).toContain('读取期间场次已变化'); expect(host!.querySelector('[aria-label="导演来源快照"]')).toBeNull();
+});
+
+const restoreLabel = '核对来源资源并恢复待审草稿（不应用）';
+async function pasteDraft(text: string) {
+  await act(async () => { const e=host!.querySelector('[aria-label="待恢复执行草稿旁档 JSON"]')!;Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(e,text);e.dispatchEvent(new Event('input',{bubbles:true})); });
+}
+async function portableText(plan: unknown) {
+  const shot={id:9,scene_id:2,order:1,duration:3,camera_movement:'固定',action_timeline:[]};
+  return encodeExecutionDraft(plan,await snapshotDirectorSource(1,sourceScene,[shot]),'');
+}
+it('exports exactly the staged draft, restores without another model request after source reread, clears approval, and reuses real preflight',async()=>{
+  const f=await preflightFixture(),original=structuredClone(currentPlan());
+  let blob!:Blob;const create=vi.spyOn(URL,'createObjectURL').mockImplementation(b=>{blob=b as Blob;return 'blob:pending-draft';});const revoke=vi.spyOn(URL,'revokeObjectURL').mockImplementation(()=>{}),click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{});
+  try {
+    await clickText('修订执行草稿（本地，不调用模型）');expect([...host!.querySelectorAll('button')].find(b=>b.textContent==='导出待审草稿旁档')!.disabled).toBe(true);
+    await clickText('放弃本次修订');await clickText('导出待审草稿旁档');expect(click).toHaveBeenCalledTimes(1);expect(create).toHaveBeenCalledTimes(1);
+    const text=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result));r.onerror=()=>reject(r.error);r.readAsText(blob);});expect(JSON.parse(text).plan).toEqual(original);
+    await read();expect(host!.querySelector('[aria-label="待审3D执行草稿"]')).toBeNull();await pasteDraft(text);await clickText(restoreLabel);
+    await vi.waitFor(()=>expect(host!.textContent).toContain('已恢复待审声明'));expect(currentPlan()).toEqual(original);expect(applicationButton().disabled).toBe(true);expect(f.apply).not.toHaveBeenCalled();
+    expect(f.fetcher.mock.calls.filter(([u])=>u.endsWith('/plan'))).toHaveLength(1);
+    await clickText('预检执行草稿（不应用）');await vi.waitFor(()=>expect(host!.textContent).toContain('预检通过'));expect(f.apply).not.toHaveBeenCalled();
+    await act(async()=>host!.querySelector<HTMLInputElement>('[aria-label="确认应用导演执行草稿"]')!.click());await clickText(restoreLabel);await vi.waitFor(()=>expect(applicationButton().disabled).toBe(true));expect(f.apply).not.toHaveBeenCalled();
+    await act(async()=>host!.querySelector<HTMLInputElement>('[aria-label="确认应用导演执行草稿"]')!.click());await clickText('确认应用到3D编辑场景');expect(f.apply).toHaveBeenCalledTimes(1);expect(f.apply.mock.calls[0][0]).toEqual(original);
+  } finally {create.mockRestore();revoke.mockRestore();click.mockRestore();}
+});
+it('failed restoration preserves the existing draft, rejects changed resources and clears prior confirmation',async()=>{
+  const f=await preflightFixture(), original=structuredClone(currentPlan());await act(async()=>host!.querySelector<HTMLInputElement>('[aria-label="确认应用导演执行草稿"]')!.click());
+  await pasteDraft(await portableText({...original,blockers:['不应替换']}));f.capture.mockResolvedValue({revision:'changed',assets:[],objects:[]});await clickText(restoreLabel);
+  await vi.waitFor(()=>expect(host!.textContent).toContain('资源身份已变化'));expect(currentPlan()).toEqual(original);expect(applicationButton().disabled).toBe(true);expect(f.apply).not.toHaveBeenCalled();
+});
+it.each(['scene','disabled','unmount'])('discards restoration completed after %s invalidation without a model call',async kind=>{
+  const f=await preflightFixture(), text=await portableText(currentPlan());let resolve!:(v:Response)=>void;
+  const previous=f.fetcher.getMockImplementation()!;f.fetcher.mockImplementation(async(u:any,...a:any[])=>u.endsWith('/source')?new Promise<Response>(r=>{resolve=r;}):previous(u,...a));
+  await pasteDraft(text);await clickText(restoreLabel);await vi.waitFor(()=>expect(resolve).toBeTypeOf('function'));const calls=f.capture.mock.calls.length;
+  if(kind==='scene')await choose('导演来源场次','');else if(kind==='disabled')await act(async()=>root!.render(<DirectorSourcePanel disabled captureExecutionContext={f.capture} onApplyExecution={f.apply}/>));else {await act(async()=>root!.unmount());root=undefined;}
+  await act(async()=>resolve(response({source_hash:'hash',source:{scene:sourceScene,shots:[]}})));await flush();expect(f.capture).toHaveBeenCalledTimes(calls);expect(f.apply).not.toHaveBeenCalled();expect(f.fetcher.mock.calls.filter(([u])=>u.endsWith('/plan'))).toHaveLength(1);expect(host!.querySelector('[aria-label="待审3D执行草稿"]')).toBeNull();
+});
+it('file selection is only a bounded local buffer read, with no source/model/apply side effects until explicit restore',async()=>{
+  const f=await preflightFixture(),original=structuredClone(currentPlan()),calls=f.fetcher.mock.calls.length,text=await portableText({...original,blockers:['从文件待审']});
+  const input=host!.querySelector<HTMLInputElement>('[aria-label="待审草稿旁档文件"]')!;
+  const select=async(file:any)=>act(async()=>{Object.defineProperty(input,'files',{configurable:true,value:[file]});input.dispatchEvent(new Event('change',{bubbles:true}));});
+  await select({size:text.length,text:async()=>text});await vi.waitFor(()=>expect(host!.textContent).toContain('文件已读入本地缓冲'));expect(currentPlan()).toEqual(original);expect(f.fetcher).toHaveBeenCalledTimes(calls);expect(f.apply).not.toHaveBeenCalled();
+  const tooLarge=vi.fn();await select({size:2*1024*1024+1,text:tooLarge});expect(tooLarge).not.toHaveBeenCalled();expect(host!.textContent).toContain('旁档超过2MiB');expect(currentPlan()).toEqual(original);
+});
+it('restoration clears old undo and resource inspection rather than carrying them into a different reviewed draft',async()=>{
+  const f=await preflightFixture(),original=structuredClone(currentPlan()),text=await portableText(original);
+  await clickText('检查当前3D执行资源（不调用模型）');expect(host!.querySelector('[aria-label="3D执行资源读取快照"]')).not.toBeNull();
+  await clickText('修订执行草稿（本地，不调用模型）');await editExecutionJSON(JSON.stringify({...original,assumptions:['本次编辑']}));await clickText('暂存修订并重新审阅（不应用）');expect([...host!.querySelectorAll('button')].some(b=>b.textContent===undoLabel)).toBe(true);
+  await pasteDraft(text);await clickText(restoreLabel);await vi.waitFor(()=>expect(host!.textContent).toContain('已恢复待审声明'));
+  expect(currentPlan()).toEqual(original);expect(host!.querySelector('[aria-label="3D执行资源读取快照"]')).toBeNull();expect([...host!.querySelectorAll('button')].some(b=>b.textContent===undoLabel)).toBe(false);expect(f.apply).not.toHaveBeenCalled();
+});
+it('discards a late local file read after selecting another source',async()=>{
+  const f=await preflightFixture(),text=await portableText(currentPlan());let resolve!:(v:string)=>void;const input=host!.querySelector<HTMLInputElement>('[aria-label="待审草稿旁档文件"]')!;
+  await act(async()=>{Object.defineProperty(input,'files',{configurable:true,value:[{size:text.length,text:()=>new Promise<string>(r=>{resolve=r;})}]});input.dispatchEvent(new Event('change',{bubbles:true}));});
+  await choose('导演来源场次','');await act(async()=>resolve(text));expect(host!.querySelector('[aria-label="待审3D执行草稿"]')).toBeNull();expect(host!.textContent).not.toContain('文件已读入本地缓冲');expect(f.apply).not.toHaveBeenCalled();
 });

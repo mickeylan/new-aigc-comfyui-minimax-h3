@@ -8,6 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { snapshotDirectorSource } from './directorSource';
 import { applyStudioExecution, preflightStudioExecution, type StudioExecutionApplyPort, type StudioExecutionCommit } from './studioExecutionApply';
 import { catalogAssets } from './toonflow/assetCatalog';
+import { editExecutionObject } from './ExecutionObjectEditor';
+import { editExecutionCamera } from './ExecutionCameraEditor';
+import { reviseExecutionPathGroup } from './ExecutionPathEditor';
+import { reviseExecutionInterval } from './ExecutionIntervalEditor';
 import { disposeObject } from './toonflow/sceneResources';
 import { createRecipeArchive, restoreRecipeObject } from './proceduralArchive';
 import { captureStudioExecutionContext, type StudioExecutionContext } from './studioExecutionContext';
@@ -25,6 +29,87 @@ async function fixture() {
   return { scene, shots, reviewed, context, plan, port, commit, run: () => applyStudioExecution(plan, reviewed, port) };
 }
 
+it('applies explicit free beat retiming with finite clip window and seeks around held gaps without altering shot length or source',async()=>{
+  const actor=new Group();actor.add(createRiggedPerson('#6688bb'));actor.animations=[createCharacterAnimationClipFor(actor,'cc0Walk')];const clip=actor.animations[0];
+  const entries=[{id:'actor',name:'技术演员',object:actor}],context=await captureStudioExecutionContext(entries);
+  const scene={id:2,project_id:1,title:'自由动作节奏',location:'平地',content:'甲行走。',characters:'甲',director_source_stale:false};
+  const shots=[{id:9,scene_id:2,order:1,duration:2,camera_movement:'固定',performance:'行走',action_timeline:[]}],source=await snapshotDirectorSource(1,scene,shots);
+  const execution={version:1,actors:[{targetId:'actor',targetName:'技术演员',beats:[{start:0,end:2,from:{x:0,z:0},to:{x:1,z:0},yaw:0,animation:{index:0,name:clip.name,duration:clip.duration},timing:{sourceIn:.1,rate:.5}}]}]};
+  const revised=reviseExecutionInterval({execution,duration:2,shotId:9,source,actorIndex:0,beatIndex:0},'.25','1.75');
+  const plan={source_hash:'hash',context_revision:context.revision,objects:[],bindings:[{character:'甲',object_id:'actor'}],assumptions:[],blockers:[],shots:[{shot_id:9,duration:2,camera:{position:[4,3,6],target:[0,1,0],fov:45},motion:null,evidence:['甲行走。'],assumptions:[],blockers:[],execution:revised}]};
+  const commit=vi.fn(),port={readSource:async()=>({source_hash:'hash',source:{scene,shots}}),captureContext:()=>captureStudioExecutionContext(entries),fingerprint:()=>context.revision,isCurrent:()=>true,commit};
+  await preflightStudioExecution(plan,source,port);expect(commit).not.toHaveBeenCalled();const result=await applyStudioExecution(plan,source,port);expect(commit).toHaveBeenCalledTimes(1);expect(result.shots[0].end).toBe(2);expect(shots[0].action_timeline).toEqual([]);expect(result.shots[0].execution!.actors![0].beats[0].timing).toEqual({sourceIn:.1,rate:.5});
+  const camera=new PerspectiveCamera(60),controls={target:new Vector3(),enabled:true,enableDamping:true,update(){}},pose=()=>{const q:number[]=[];actor.traverse(n=>{if((n as Bone).isBone)q.push(...n.quaternion);});return q;},baseline=pose(),sampler=createScriptShotSampler(result,{camera,controls,entries:()=>entries,environment:null});const poses:number[][]=[];
+  try {for(const [t,x]of [[0,0],[.25,0],[.5,1/6],[1.75,1],[2,1],[.5,1/6]]){sampler.sampleAt(t);expect(actor.position.x).toBeCloseTo(x,9);expect(camera.fov).toBe(45);poses.push(pose());}expect(poses[2]).not.toEqual(baseline);expect(poses[5]).toEqual(poses[2]);}
+  finally{sampler.stop();disposeObject(actor);}expect(actor.position.toArray()).toEqual([0,0,0]);expect(pose()).toEqual(baseline);expect(camera.fov).toBe(60);
+});
+it('applies an inserted and retimed camera turn through real preflight and sampler without altering duration, and restores camera on stop',async()=>{
+  const f=await fixture();f.plan.objects=[];f.shots[0].camera_movement='环绕后推进';const source=await snapshotDirectorSource(1,f.scene,f.shots);
+  const tracked=editExecutionCamera(JSON.stringify(f.plan),source,'9','create',['3','2','3','0','1','0','40']);
+  const inserted=editExecutionCamera(tracked,source,'9','insert:0',['5','3','4','0','1','0','50'],'1');
+  const edited=JSON.parse(editExecutionCamera(inserted,source,'9','retime:1',[],'1.5'));
+  expect(edited.shots[0].duration).toBe(3);expect(edited.shots[0].execution.camera.keys.map((k:any)=>k.at)).toEqual([0,1.5,3]);
+  expect(JSON.parse(editExecutionCamera(JSON.stringify(edited),source,'9','delete:1',[]))).toEqual(JSON.parse(tracked));
+  await preflightStudioExecution(edited,source,f.port);expect(f.commit).not.toHaveBeenCalled();const result=await applyStudioExecution(edited,source,f.port);expect(f.commit).toHaveBeenCalledTimes(1);
+  const camera=new PerspectiveCamera(60);camera.position.set(8,7,9);const controls={target:new Vector3(2,1,0),enabled:true,enableDamping:true,update(){}};
+  const sampler=createScriptShotSampler(result,{camera,controls,entries:()=>[],environment:null});
+  try { for(const [t,x,y,z,fov]of [[.75,3,2.5,4.5,47.5],[1.5,5,3,4,50],[2.25,4,2.5,3.5,45],[.75,3,2.5,4.5,47.5]]){sampler.sampleAt(t);expect(camera.position.toArray()).toEqual([x,y,z]);expect(camera.fov).toBe(fov);expect(controls.target.toArray()).toEqual([0,1,0]);} }
+  finally {sampler.stop();}
+  expect(camera.position.toArray()).toEqual([8,7,9]);expect(camera.fov).toBe(60);expect(controls.target.toArray()).toEqual([2,1,0]);
+});
+it('keeps source timeline intervals after explicit waypoint synchronization through real preflight, apply and repeated skeletal seeking', async () => {
+  const actor=new Group();actor.add(createRiggedPerson('#6688bb'));actor.animations=[createCharacterAnimationClipFor(actor,'cc0Walk')];
+  const entries=[{id:'actor',name:'技术演员',object:actor}], context=await captureStudioExecutionContext(entries),clip=actor.animations[0];
+  const scene={id:2,project_id:1,title:'多段技术走位',location:'平地',content:'甲前进再转向。',characters:'甲',director_source_stale:false};
+  const shots=[{id:9,scene_id:2,order:1,duration:2,camera_movement:'固定',performance:'前进再转向',action_timeline:[
+    {start:0,end:1,subject:'甲',action:'前进',state:'',camera:''},{start:1,end:2,subject:'甲',action:'转向',state:'',camera:''},
+  ]}];
+  const source=await snapshotDirectorSource(1,scene,shots);
+  const execution={version:1,actors:[{targetId:'actor',targetName:'技术演员',beats:[0,1].map(i=>({start:i,end:i+1,sourceIndex:i,from:{x:i*.5,z:0},to:{x:(i+1)*.5,z:0},yaw:0,animation:{index:0,name:clip.name,duration:clip.duration},timing:{sourceIn:.1,rate:.5}}))}]};
+  const revised=reviseExecutionPathGroup(execution,2,0,0,['0','0','2','1','0'],true);
+  const plan={source_hash:'hash',context_revision:context.revision,objects:[],bindings:[{character:'甲',object_id:'actor'}],assumptions:[],blockers:[],shots:[{shot_id:9,duration:2,camera:{position:[4,3,6],target:[0,1,0],fov:45},motion:null,evidence:['甲前进再转向。'],assumptions:[],blockers:[],execution:revised}]};
+  const commit=vi.fn();const port={readSource:async()=>({source_hash:'hash',source:{scene,shots}}),captureContext:()=>captureStudioExecutionContext(entries),fingerprint:()=>context.revision,isCurrent:()=>true,commit};
+  await preflightStudioExecution(plan,source,port);expect(commit).not.toHaveBeenCalled();
+  const applied=await applyStudioExecution(plan,source,port);expect(commit).toHaveBeenCalledTimes(1);
+  expect(applied.shots[0].execution!.actors![0].beats.map(b=>[b.start,b.end,b.sourceIndex,b.timing])).toEqual([[0,1,0,{sourceIn:.1,rate:.5}],[1,2,1,{sourceIn:.1,rate:.5}]]);
+  const camera=new PerspectiveCamera(60),controls={target:new Vector3(),enabled:true,enableDamping:true,update(){}};
+  const pose=()=>{const q:number[]=[];actor.traverse(n=>{if((n as Bone).isBone)q.push(...n.quaternion);});return q;},baseline=pose();
+  const sampler=createScriptShotSampler(applied,{camera,controls,entries:()=>entries,environment:null});const poses:number[][]=[];
+  try { for(const [t,x,z] of [[.5,1,.5],[1,2,1],[1.5,1.5,.5],[.5,1,.5]]) {sampler.sampleAt(t);expect(actor.position.x).toBeCloseTo(x,9);expect(actor.position.z).toBeCloseTo(z,9);expect(camera.fov).toBe(45);poses.push(pose());}expect(poses[0]).not.toEqual(baseline);expect(poses[3]).toEqual(poses[0]); }
+  finally {sampler.stop();disposeObject(actor);}
+  expect(actor.position.toArray()).toEqual([0,0,0]);expect(pose()).toEqual(baseline);expect(camera.fov).toBe(60);
+});
+it('applies manually edited set additions and reuse transforms together with camera and skeletal action without publishing at preflight', async () => {
+  const actor = new Group(); actor.add(createRiggedPerson('#6688bb')); actor.animations = [createCharacterAnimationClipFor(actor, 'cc0Walk')];
+  const prop = new Group(); prop.position.set(10,0,10);
+  const entries = [{ id: 'actor', name: '技术演员', object: actor }, { id: 'prop', name: '技术旧布景', object: prop }];
+  const context = await captureStudioExecutionContext(entries);
+  const scene = { id: 2, project_id: 1, title: '组合技术验收', location: '平地', content: '技术演员走过布景。', characters: '技术演员', director_source_stale: false };
+  const shots = [{ id: 9, scene_id: 2, order: 1, duration: 2, camera_movement: '推进', performance: '行走', action_timeline: [] }];
+  const reviewed = await snapshotDirectorSource(1, scene, shots), clip = actor.animations[0];
+  const declaration = context.objects.find(o => o.id === 'prop')!;
+  const plan = { source_hash: 'hash', context_revision: context.revision, objects: [
+    { id: 'new-set', name: '技术新布景', asset_id: `catalog:${catalogAssets[0].id}`, position: [30,0,30], rotation: [0,0,0], scale: [1,1,1] }, declaration,
+  ], bindings: [{ character: '技术演员', object_id: 'actor' }], assumptions: [], blockers: [], shots: [{ shot_id: 9, duration: 2, camera: null, motion: null, evidence: ['技术演员走过布景。'], assumptions: [], blockers: [],
+    execution: { version: 1, camera: { keys: [{ at:0,position:[4,3,6],target:[0,1,0],fov:45 },{ at:2,position:[4,3,4],target:[1,1,0],fov:40 }] }, actors: [{targetId:'actor',targetName:'技术演员',beats:[{start:0,end:2,from:{x:0,z:0},to:{x:1,z:0},yaw:0,animation:{index:0,name:clip.name,duration:clip.duration}}]}] },
+  }] };
+  const edited = JSON.parse(editExecutionObject(editExecutionObject(JSON.stringify(plan),'new-set',['35','1','30','0','.5','0','1','2','1']),'prop',['12','0','10','0','.4','0','2','1','1']));
+  const commit = vi.fn<(batch: StudioExecutionCommit) => void>();
+  const port = { readSource: async()=>({source_hash:'hash',source:{scene,shots}}),captureContext:()=>captureStudioExecutionContext(entries),fingerprint:()=>context.revision,isCurrent:()=>true,commit };
+  await preflightStudioExecution(edited,reviewed,port);expect(commit).not.toHaveBeenCalled();expect(prop.position.toArray()).toEqual([10,0,10]);
+  const result = await applyStudioExecution(edited,reviewed,port);expect(commit).toHaveBeenCalledTimes(1);
+  const batch = commit.mock.calls[0][0];expect(batch.additions).toHaveLength(1);expect(batch.updates).toHaveLength(1);
+  expect(batch.additions[0].object.position.toArray()).toEqual([35,1,30]);expect(batch.additions[0].object.rotation.y).toBe(.5);expect(batch.additions[0].object.scale.toArray()).toEqual([1,2,1]);
+  expect(batch.updates[0]).toEqual({...declaration,position:[12,0,10],rotation:[0,.4,0],scale:[2,1,1]});
+  // Port spy does not publish update; production Stage owns synchronous transaction application.
+  expect(prop.position.toArray()).toEqual([10,0,10]);
+  const camera = new PerspectiveCamera(60), controls = {target:new Vector3(),enabled:true,enableDamping:true,update(){}};
+  const pose = () => { const q:number[]=[];actor.traverse(n=>{if((n as Bone).isBone)q.push(...n.quaternion);});return q; };const baseline=pose();
+  const sampler=createScriptShotSampler(result,{camera,controls,entries:()=>[...entries,...batch.additions],environment:null});
+  try { sampler.sampleAt(.5);expect(actor.position.x).toBeCloseTo(.25,9);expect(pose()).not.toEqual(baseline);expect(camera.fov).toBe(43.75);expect(camera.position.z).toBe(5.5);expect(batch.additions[0].object.position.toArray()).toEqual([35,1,30]); }
+  finally {sampler.stop();batch.additions.forEach(e=>disposeObject(e.object));disposeObject(actor);disposeObject(prop);}
+  expect(actor.position.x).toBe(0);expect(pose()).toEqual(baseline);expect(camera.fov).toBe(60);
+});
 it('preflights with fresh source and resource reads without publishing even catalog additions', async () => {
   const f = await fixture(); const before = JSON.stringify(f.plan);
   await preflightStudioExecution(f.plan, f.reviewed, f.port);

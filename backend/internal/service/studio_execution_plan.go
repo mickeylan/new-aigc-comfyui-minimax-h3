@@ -277,6 +277,26 @@ func validateStudioExecutionPlan(plan *studioExecutionPlan, source studioExecuti
 			if !found {
 				return fmt.Errorf("表演引用的动作不在该对象资产目录")
 			}
+			if len(original.ActionTimeline) == 1 {
+				step := original.ActionTimeline[0]
+				subjects := []string{}
+				for _, subject := range strings.FieldsFunc(step.Subject, func(r rune) bool { return strings.ContainsRune(",，、;；\n", r) }) {
+					if subject = strings.TrimSpace(subject); subject != "" {
+						subjects = append(subjects, subject)
+					}
+				}
+				actor := ""
+				for _, binding := range plan.Bindings {
+					if binding.ObjectID == m.ObjectID {
+						actor = binding.Character
+						break
+					}
+				}
+				// Legacy motion starts at local zero and drives only one bound actor.
+				if step.Start != 0 || step.End != m.Duration || len(subjects) != 1 || strings.TrimSpace(subjects[0]) == "" || strings.TrimSpace(subjects[0]) != actor {
+					shot.Blockers = append(shot.Blockers, "单段动作时间轴未精确绑定主体与区间，请使用逐角色执行段")
+				}
+			}
 		} else if !hasActors && (strings.TrimSpace(original.Performance) != "" || len(original.ActionTimeline) > 0) {
 			shot.Blockers = append(shot.Blockers, "原导演表演尚未绑定可执行动作；不可用静止画面替代")
 		}

@@ -155,6 +155,44 @@ func TestStudioExecutionPlanRejectsInvalidReferencesAndCoverage(t *testing.T) {
 		})
 	}
 }
+func TestStudioExecutionLegacyMotionExactTimelineBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name, subject string
+		duration      float64
+		blocked       bool
+	}{
+		{"exact", "韩立", 2, false},
+		{"trimmed", " 韩立 ", 2, false},
+		{"empty_tokens", " 韩立， ; ", 2, false},
+		{"wrong_actor", "画外乙", 2, true},
+		{"group", "韩立，画外乙", 2, true},
+		{"empty_subject", "", 2, true},
+		{"short_motion", "韩立", 1.5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := studioExecutionSource{Scene: models.Scene{Content: "韩立走到门边", CharacterRolesSet: true, VisibleCharacters: "韩立"}, Shots: []models.Shot{{ID: 1, Duration: 2, CameraMovement: "固定", ActionTimeline: []models.ShotActionTimelineEntry{{Start: 0, End: 2, Subject: tc.subject}}}}}
+			p := executionPlanFixture(source, "hash")
+			p.Bindings = []studioExecutionBinding{{Character: "韩立", ObjectID: "existing"}}
+			p.Shots[0].Motion = &studioExecutionMotion{ObjectID: "existing", ClipID: "walk-0", Start: []float64{0, 0, 0}, End: []float64{1, 0, 0}, Duration: tc.duration}
+			before, _ := json.Marshal(source)
+			if err := validateStudioExecutionPlan(&p, source, executionContextFixture(), "hash"); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, blocker := range p.Shots[0].Blockers {
+				found = found || strings.Contains(blocker, "单段动作时间轴未精确绑定")
+			}
+			if found != tc.blocked {
+				t.Fatalf("blocked=%v want=%v, blockers=%v", found, tc.blocked, p.Shots[0].Blockers)
+			}
+			after, _ := json.Marshal(source)
+			if !bytes.Equal(before, after) {
+				t.Fatal("source mutated")
+			}
+		})
+	}
+}
+
 func TestStudioExecutionPlanDoesNotHideUnimplementedPerformance(t *testing.T) {
 	source := studioExecutionSource{Scene: models.Scene{Content: "持剑迎敌", CharacterRolesSet: true, VisibleCharacters: "韩立"}, Shots: []models.Shot{{ID: 1, Duration: 3, CameraMovement: "环绕", Performance: "拔剑格挡", ActionTimeline: []models.ShotActionTimelineEntry{{Start: 0, End: 1}, {Start: 1, End: 3}}}}}
 	p := executionPlanFixture(source, "hash")

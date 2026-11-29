@@ -28,6 +28,8 @@ const planSchema = z.object({
 }).strict();
 export type StudioExecutionPlan = z.infer<typeof planSchema>;
 export type StudioExecutionObject = z.infer<typeof objectSchema>;
+/** Shared strict declaration boundary for local transform edits and final adaptation. */
+export function validateStudioExecutionObject(value: unknown): StudioExecutionObject { return objectSchema.parse(value); }
 export type PreparedStudioExecution = {
   source: DirectorSourceSnapshot;
   plan: StudioExecutionPlan;

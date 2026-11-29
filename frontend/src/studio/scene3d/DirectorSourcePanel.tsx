@@ -1,5 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ExecutionDraftReview from './ExecutionDraftReview';
+import { decodeExecutionDraft, encodeExecutionDraft, restoreExecutionDraft, EXECUTION_DRAFT_FILE_LIMIT } from './executionDraftFile';
+import ExecutionBindingEditor from './ExecutionBindingEditor';
+import ExecutionActionEditor from './ExecutionActionEditor';
+import ExecutionBeatAuthor from './ExecutionBeatAuthor';
+import ExecutionCameraEditor from './ExecutionCameraEditor';
+import ExecutionObjectEditor from './ExecutionObjectEditor';
+import ExecutionObjectAuthor from './ExecutionObjectAuthor';
 import { projectChoices, scenePromptChoices, type ProjectChoice } from './motion-prompt';
 import { snapshotDirectorSource, type DirectorSourceSnapshot } from './directorSource';
 import type { StudioExecutionContext } from './studioExecutionContext';
@@ -36,13 +43,19 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
   const [planEdit, setPlanEdit] = useState<string | null>(null);
   const [previousPlan, setPreviousPlan] = useState<unknown>(null);
   const [preflightReport, setPreflightReport] = useState('');
+  const [draftFileText, setDraftFileText] = useState('');
+  const [draftFileStatus, setDraftFileStatus] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [executionApplied, setExecutionApplied] = useState(false);
   const [requirementsJSON, setRequirementsJSON] = useState('');
   useEffect(() => { setPreflightReport(''); }, [execution, planEdit, snapshot, disabled, requirementsJSON, executionApplied]);
   const candidates = useMemo(() => snapshot ? extractSceneryCandidates(snapshot.scene.content) : null, [snapshot]);
+  const visibleCharacters = useMemo(() => {
+    const value = snapshot?.scene.character_roles_set === true ? snapshot.scene.visible_characters : snapshot?.scene.characters;
+    return typeof value === 'string' ? [...new Set(value.split(/[,，、;；\n]/).map(name => name.trim()).filter(Boolean))] : [];
+  }, [snapshot]);
   const [sourceHighlight, setSourceHighlight] = useState<SourceSpan | null>(null);
-  const [resourceCheck, setResourceCheck] = useState<{ revision: string; assets: number; objects: number; clips: number; withoutClips: number; rows: { id: string; name: string; assetId: string; clips: StudioExecutionContext['assets'][number]['clips'] }[] } | null>(null);
+  const [resourceCheck, setResourceCheck] = useState<{ context: StudioExecutionContext; revision: string; assets: number; objects: number; clips: number; withoutClips: number; rows: { id: string; name: string; assetId: string; clips: StudioExecutionContext['assets'][number]['clips'] }[] } | null>(null);
   const sourceView = useRef<HTMLPreElement | null>(null);
   const locateSource = (evidence: SourceSpan) => setSourceHighlight({ ...evidence });
   useEffect(() => {
@@ -63,7 +76,7 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
   }, [requirementsJSON, snapshot]);
   const loading = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const invalidate = () => { generation.current++; loading.current?.abort(); setSnapshot(null); setSourceHighlight(null); setResourceCheck(null); setExecution(null); setPlanEdit(null); setPreviousPlan(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON(''); setError(''); setPending(false); setPlanning(false); };
+  const invalidate = () => { generation.current++; loading.current?.abort(); setSnapshot(null); setSourceHighlight(null); setResourceCheck(null); setExecution(null); setPlanEdit(null); setPreviousPlan(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON(''); setDraftFileText(''); setDraftFileStatus(''); setError(''); setPending(false); setPlanning(false); };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -111,7 +124,7 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
     const current = () => generation.current === ticket;
     setPending(true); setError(''); setResourceCheck(null);
     try {
-      const context = await captureExecutionContext();
+      const context = structuredClone(await captureExecutionContext());
       if (!current()) return;
       if (!context || !Array.isArray(context.assets) || !Array.isArray(context.objects) || typeof context.revision !== 'string' || !context.revision) throw Error('资源快照结构无效');
       const assets = new Map(context.assets.map(asset => [asset.id, asset]));
@@ -128,7 +141,7 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
         clips += asset.clips.length; if (!asset.clips.length) withoutClips++;
         rows.push({ id: object.id, name: object.name, assetId: object.asset_id, clips: asset.clips.map(clip => ({ ...clip })) });
       }
-      setResourceCheck({ revision: context.revision, assets: context.assets.length, objects: context.objects.length, clips, withoutClips, rows });
+      setResourceCheck({ context, revision: context.revision, assets: context.assets.length, objects: context.objects.length, clips, withoutClips, rows });
     } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (current()) setPending(false); }
   }
@@ -182,6 +195,50 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
     loading.current?.abort();
     setPlanning(false); setPending(false);
     setError('已取消本地规划等待，迟到结果不会显示或应用；后端已开始的模型调用可能仍在运行，不代表已撤销或退费。');
+  }
+
+  function exportDraftFile() {
+    if (!snapshot || !execution?.plan || disabled || pending || planEdit !== null || executionApplied) return;
+    setError(''); setDraftFileStatus('');
+    try {
+      const text = encodeExecutionDraft(execution.plan, snapshot, requirementsJSON);
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/json;charset=utf-8' }));
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = `scene3d-execution-${snapshot.scene.project_id}-${snapshot.scene.id}.json`;
+      try { document.body.appendChild(anchor); anchor.click(); setDraftFileStatus('已发起待审旁档下载；请检查浏览器保存结果。未保存场景资源、未应用或生成媒体。'); }
+      finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+
+  async function readDraftFile(file: File) {
+    if (disabled || pending || executionApplied || planEdit !== null) return;
+    const ticket = ++generation.current, current = () => generation.current === ticket;
+    setPending(true); setAcknowledged(false); setPreflightReport(''); setDraftFileStatus(''); setError('');
+    try {
+      if (file.size > EXECUTION_DRAFT_FILE_LIMIT) throw Error('草稿旁档超过2MiB');
+      const text = await file.text(); if (!current()) return;
+      decodeExecutionDraft(text); setDraftFileText(text);
+      setDraftFileStatus('文件已读入本地缓冲，尚未恢复；请明确点击恢复并复核来源和资源。');
+    } catch (cause) { if (current()) { setDraftFileText(''); setError(cause instanceof Error ? cause.message : String(cause)); } }
+    finally { if (current()) setPending(false); }
+  }
+
+  async function restoreDraftFile() {
+    if (!snapshot || !captureExecutionContext || !draftFileText || disabled || pending || executionApplied || planEdit !== null) return;
+    const ticket = ++generation.current;
+    const controller = new AbortController(); loading.current = controller;
+    const current = () => !controller.signal.aborted && generation.current === ticket;
+    setPending(true); setAcknowledged(false); setPreflightReport(''); setDraftFileStatus(''); setError('');
+    try {
+      const draft = await restoreExecutionDraft(draftFileText, snapshot, {
+        readSource: () => readJSON(`/api/projects/${snapshot.scene.project_id}/scenes/${snapshot.scene.id}/studio-execution/source`, controller.signal),
+        captureContext: captureExecutionContext, isCurrent: current,
+      });
+      if (!current()) return;
+      setExecution({ plan: draft.plan, persisted: false, applied: false });
+      setRequirementsJSON(draft.requirements); setPreviousPlan(null); setResourceCheck(null); setExecutionApplied(false);
+      setDraftFileStatus('已恢复待审声明，未应用；请重读资源、审阅修订、预检并重新确认。未核验动作语义、实际几何或剧情视觉。');
+    } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (current()) setPending(false); }
   }
 
   function stagePlanEdit() {
@@ -305,6 +362,15 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
       <button type="button" disabled={disabled || pending || !captureExecutionContext} onClick={() => void planExecution()}>生成待审3D执行草稿（文本模型）</button>
       {planning && <div role="status"><p>正在请求待审执行草稿，尚未应用。取消仅终止本地等待，不保证停止后端模型调用。</p><button type="button" onClick={cancelPlanning}>取消本地规划等待</button></div>}
       {!captureExecutionContext && <p>视口尚未提供真实资源快照，不能规划。</p>}
+      <details aria-label="待审执行草稿本地旁档">
+        <summary>保存或恢复待审草稿（本地旁档，不含场景资源）</summary>
+        <p>仅保存已暂存声明和建景要求，可能含原文引用，请妥善保管。不含模型/动作资源、确认状态或预检结论。资源身份或来源改变将拒绝恢复；跨场景重载不自动重绑定，不能替代场景归档。</p>
+        <button type="button" disabled={disabled || pending || !execution?.plan || executionApplied || planEdit !== null} onClick={exportDraftFile}>导出待审草稿旁档</button>
+        <input type="file" accept="application/json,.json" aria-label="待审草稿旁档文件" disabled={disabled || pending || executionApplied || planEdit !== null} onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void readDraftFile(file); }} />
+        <textarea aria-label="待恢复执行草稿旁档 JSON" value={draftFileText} rows={6} disabled={disabled || pending || executionApplied || planEdit !== null} onChange={event => { setDraftFileText(event.target.value); setDraftFileStatus(''); setAcknowledged(false); setPreflightReport(''); }} />
+        <button type="button" disabled={disabled || pending || !captureExecutionContext || !draftFileText || executionApplied || planEdit !== null} onClick={() => void restoreDraftFile()}>核对来源资源并恢复待审草稿（不应用）</button>
+        {draftFileStatus && <p role="status" aria-label="待审草稿旁档状态">{draftFileStatus}</p>}
+      </details>
       {execution !== null && <div aria-label="待审3D执行草稿">
         <p role="status">{executionApplied ? '已确认应用到编辑场景 · 未自动播放、保存或导出' : '已生成待审执行草稿 · 未应用到场景 · 尚未绑定播放'}</p>
         <ExecutionDraftReview plan={execution?.plan} />
@@ -316,6 +382,19 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
           {previousPlan !== null && <button type="button" disabled={disabled || pending || planEdit !== null} onClick={undoPlanEdit}>撤销最近一次暂存修订（不应用）</button>}
           {planEdit !== null && <div aria-label="执行草稿修订区">
             <p>只编辑plan；来源和资源修订不可改写。暂存不代表结构、动作、机位或剧情通过，最终应用仍须完整校验。</p>
+            <ExecutionObjectAuthor value={planEdit} context={resourceCheck?.context ?? null} disabled={disabled || pending}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
+            <ExecutionObjectEditor value={planEdit} disabled={disabled || pending}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
+            <ExecutionBindingEditor value={planEdit} resources={resourceCheck} disabled={disabled || pending}
+              characters={visibleCharacters}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
+            <ExecutionBeatAuthor value={planEdit} source={snapshot} resources={resourceCheck} disabled={disabled || pending}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
+            <ExecutionActionEditor value={planEdit} source={snapshot} resources={resourceCheck} disabled={disabled || pending}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
+            <ExecutionCameraEditor value={planEdit} source={snapshot} disabled={disabled || pending}
+              onChange={value => { setPlanEdit(value); setAcknowledged(false); }} />
             <textarea aria-label="人工执行草稿 JSON" value={planEdit} disabled={disabled || pending} rows={16} className="w-full bg-zinc-800 font-mono" onChange={event => { setPlanEdit(event.target.value); setAcknowledged(false); }} />
             <button type="button" disabled={disabled || pending} onClick={stagePlanEdit}>暂存修订并重新审阅（不应用）</button>
             <button type="button" disabled={disabled || pending} onClick={() => { setPlanEdit(null); setAcknowledged(false); setError(''); }}>放弃本次修订</button>
