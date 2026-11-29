@@ -20,7 +20,9 @@ function text(value: unknown, max: number): asserts value is string {
 export function validateSidecarEvents(value: unknown): PrevisEvent[] {
   if (!Array.isArray(value) || value.length > 32) throw Error('事件旁档最多32事件');
   for (const raw of value) {
-    const e = record(raw, ['kind', 'objectId', 'targetId', 'bone', 'start', 'end', 'offset', 'rotation', 'scale', 'velocity']);
+    const e = record(raw, ['id', 'dependsOn', 'kind', 'objectId', 'targetId', 'bone', 'start', 'end', 'offset', 'rotation', 'scale', 'velocity']);
+    if (e.id !== undefined) text(e.id, 64);
+    if (e.dependsOn !== undefined && (!Array.isArray(e.dependsOn) || e.dependsOn.length > 8 || e.dependsOn.some(id => typeof id !== 'string' || !id.trim() || id.length > 64))) throw Error('事件旁档依赖字段无效');
     text(e.objectId, 160);
     if (e.targetId !== undefined && (typeof e.targetId !== 'string' || e.targetId.length > 160)) throw Error('附着身份无效');
     if (e.bone !== undefined && (typeof e.bone !== 'string' || e.bone.length > 200)) throw Error('骨骼身份无效');

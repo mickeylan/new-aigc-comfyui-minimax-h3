@@ -80,6 +80,16 @@ export default function PrevisEventsPanel({ disabled, sceneKey, list, read, writ
         try { const link = document.createElement('a'); link.href = url; link.download = 'previs-events.json'; link.click(); } finally { window.setTimeout(() => URL.revokeObjectURL(url), 10000); }
         setError('');
       } catch (e) { setError(String(e)); } }}>下载当前事件旁档JSON</button>
+      <label>从本地JSON文件读取（同样只预览，不自动应用）<input type="file" aria-label="旁档JSON文件" accept="application/json,.json" onChange={async e => {
+        const file = e.target.files?.[0]; e.target.value = '';
+        if (!file) return;
+        try {
+          if (file.size > 131072) throw Error('事件旁档超过128KiB');
+          const text = await file.text();
+          const parsed = parseEventSidecar(text, sidecarSource());
+          setSidecarText(text); setImportDraft({ ...parsed, previous: JSON.stringify(read()) }); setError('');
+        } catch (cause) { setImportDraft(null); setError(String(cause)); }
+      }} /></label>
       <textarea aria-label="待导入事件旁档JSON" maxLength={131072} value={sidecarText} onChange={e => { setSidecarText(e.target.value); setImportDraft(null); }} />
       <button onClick={() => { try { const parsed = parseEventSidecar(sidecarText, sidecarSource()); setImportDraft({ ...parsed, previous: JSON.stringify(read()) }); setError(''); } catch (e) { setImportDraft(null); setError(String(e)); } }}>预览旁档导入（不应用）</button>
       {importDraft && <div><p>待确认整体替换：{importDraft.events.length}事件；对象、骨骼和区间将在确认时再次校验。不会追加或按名称猜配。</p>

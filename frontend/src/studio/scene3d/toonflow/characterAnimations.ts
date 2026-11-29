@@ -123,14 +123,25 @@ export type CharacterAnimationBinding = {
   id: string;
   bones: readonly string[];
   missing: readonly string[];
+  ambiguous: readonly string[];
   bindable: boolean;
 };
 
 /** 只按同名骨骼核对可绑定：不做跨骨架重定向，缺一根即判不可绑定。 */
 export function characterAnimationBinding(root: Object3D, id: string): CharacterAnimationBinding {
   const bones = characterAnimationBoneNames(id);
-  const missing = bones.filter(name => !(PropertyBinding.findNode(root, name) instanceof Bone));
-  return { id, bones, missing, bindable: missing.length === 0 };
+  const required = new Set(bones);
+  const matches = new Map<string, Object3D[]>();
+  root.traverse(node => {
+    if (required.has(node.name)) {
+      const nodes = matches.get(node.name) ?? [];
+      nodes.push(node); matches.set(node.name, nodes);
+    }
+  });
+  const ambiguous = bones.filter(name => (matches.get(name)?.length ?? 0) > 1);
+  const missing = bones.filter(name => !ambiguous.includes(name) &&
+    (!(matches.get(name)?.[0] instanceof Bone) || PropertyBinding.findNode(root, name) !== matches.get(name)?.[0]));
+  return { id, bones, missing, ambiguous, bindable: missing.length === 0 && ambiguous.length === 0 };
 }
 
 /**
@@ -140,7 +151,7 @@ export function characterAnimationBinding(root: Object3D, id: string): Character
 export function createCharacterAnimationClipFor(root: Object3D, id: string): AnimationClip {
   const binding = characterAnimationBinding(root, id);
   if (!binding.bindable) {
-    throw new Error(`动作目录片段「${binding.id}」需要 ${binding.bones.length} 根同名人形骨骼，当前角色缺少：${binding.missing.join("、")}；不做骨架重定向，也不替换成其他动作`);
+    throw new Error(`动作目录片段「${binding.id}」需要 ${binding.bones.length} 根同名人形骨骼，当前角色缺少：${binding.missing.join("、") || "无"}；同名节点歧义：${binding.ambiguous.join("、") || "无"}；不做骨架重定向，也不替换成其他动作`);
   }
   return createCharacterAnimationClip(id);
 }

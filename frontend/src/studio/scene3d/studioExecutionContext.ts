@@ -15,6 +15,9 @@ export async function captureStudioExecutionContext(entries: readonly ExecutionE
     position: entry.object.position.toArray(), rotation: [entry.object.rotation.x, entry.object.rotation.y, entry.object.rotation.z], scale: entry.object.scale.toArray(),
     visible: entry.object.visible, locked: !!entry.locked, splat: !!entry.splat,
     geometry: entry.object.uuid,
+    // Freeze content synchronously: UUID/name/duration alone miss in-place track edits.
+    // Local fingerprint input only; do not include tracks in the model-facing assets.
+    clipContent: entry.object.animations.map(clip => JSON.stringify(clip.toJSON())),
     clips: entry.object.animations.map((clip, index) => ({ id: `${index}:${clip.uuid}`, name: clip.name || `(unnamed clip ${index})`, duration: clip.duration })),
   }));
   if (new Set(captured.map(item => item.id)).size !== captured.length) throw Error('当前场景对象ID重复');

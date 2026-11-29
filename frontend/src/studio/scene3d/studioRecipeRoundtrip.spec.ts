@@ -39,6 +39,38 @@ import { archiveSizeLabel, parseSceneArchiveList, sceneArchiveBlocker, sceneArch
 
 const frontend = resolve(existsSync('src/studio/scene3d') ? '.' : 'frontend');
 const stage = readFileSync(resolve(frontend, 'src/studio/scene3d/Scene3DStage.tsx'), 'utf8');
+
+it('keeps the single existing director/set panel outside the local-material conditional mount', () => {
+  // Structural regression only; real Chromium separately checks retained source review state.
+  expect(stage.match(/<SetTemplatePanel\b/g)).toHaveLength(1);
+  const panel = stage.indexOf('<SetTemplatePanel');
+  const section = stage.lastIndexOf('<section aria-label="小说预演与整套布景"', panel);
+  expect(section).toBeGreaterThan(0);
+  expect(stage.slice(section, panel)).not.toMatch(/\{[^}]*&&/);
+  const before = stage.slice(0, section);
+  expect(before.lastIndexOf('</details>')).toBeGreaterThan(before.lastIndexOf('<details'));
+  expect(before).toMatch(/<\/details>\s*$/);
+  expect(stage.indexOf('</section>', panel)).toBeGreaterThan(panel);
+});
+it('separates existing rehearsal tools from lazy local asset creation without duplicating them', () => {
+  const localStart = stage.indexOf('<summary className="cursor-pointer text-xs">本地程序化素材</summary>');
+  const localEnd = stage.indexOf('</details>', localStart);
+  const local = stage.slice(localStart, localEnd);
+  expect(local).toContain('proceduralAssetsOpen &&');
+  expect(local).toContain('<ProceduralAssetPanel');
+  const reviewStart = stage.indexOf('<details aria-label="预演审阅与交付"');
+  expect(reviewStart).toBeGreaterThan(localEnd);
+  const reviewEnd = stage.indexOf('</details>', reviewStart);
+  const review = stage.slice(reviewStart, reviewEnd);
+  expect(review).not.toContain('proceduralAssetsOpen');
+  for (const name of ['PrevisEventsPanel', 'CoveragePanel', 'PrevisRevisionPanel', 'PrevisSeekPanel']) {
+    expect(stage.match(new RegExp('<' + name + '\\b', 'g'))).toHaveLength(1);
+    expect(review).toContain('<' + name);
+    expect(local).not.toContain('<' + name);
+  }
+  expect(review).toContain('导出时序观察与运行诊断');
+  expect(review).toContain('校验交付ZIP文件');
+});
 // esbuild must run outside jsdom's Uint8Array realm. Compile the callback catalog
 // in ONE Node process, sharing its compiler service, then cache immutable JS only.
 // Every invocation below still creates a fresh closure over the supplied scope.
@@ -1697,6 +1729,62 @@ describe('Character animation catalog attached to a scene object', () => {
       expect(a.position.x).toBe(0); expect(b.position.x).toBe(.85);
     } finally { for (const s of [source, target]) s.objectsRef.current.forEach((e: any) => disposeObject(e.object)); }
   }, 60_000);
+
+  it('rejects an in-place action edit during the final source read using the real Stage fingerprint', async () => {
+    const { snapshotDirectorSource } = await import('./directorSource');
+    const { captureStudioExecutionContext } = await import('./studioExecutionContext');
+    const { applyStudioExecution } = await import('./studioExecutionApply');
+    const rig = catalogRig('cc0Idle');
+    rig.animations = [createCharacterAnimationClipFor(rig, 'cc0Idle')];
+    const entries = [{ id: 'resource', name: 'technical resource', object: rig, locked: false }];
+    const scope = scopeFor(entries); wireProductionFingerprint(scope);
+    const scene = { id: 2, project_id: 1, title: '技术测试', location: '平地', content: '静态场景。', director_source_stale: false };
+    const shots = [{ id: 9, scene_id: 2, order: 1, duration: 3, camera_movement: '固定', action_timeline: [] }];
+    const reviewed = await snapshotDirectorSource(1, scene, shots);
+    const context = await captureStudioExecutionContext(entries);
+    const plan = { source_hash: 'hash', context_revision: context.revision, objects: [], bindings: [], assumptions: [], blockers: [],
+      shots: [{ shot_id: 9, duration: 3, camera: { position: [1, 2, 5], target: [0, 1, 0], fov: 45 }, motion: null, evidence: ['静态场景。'], assumptions: [], blockers: [] }] };
+    let reads = 0; const commit = vi.fn();
+    const before = scope.fingerprintRef.current().full();
+    try {
+      await expect(applyStudioExecution(plan, reviewed, {
+        fingerprint: () => scope.fingerprintRef.current().full(), isCurrent: () => true,
+        captureContext: () => captureStudioExecutionContext(entries), commit,
+        readSource: async () => {
+          if (++reads === 2) { await Promise.resolve(); rig.animations[0].tracks[0].values[0] += .125; }
+          return { source_hash: 'hash', source: { scene, shots } };
+        },
+      })).rejects.toThrow('变化');
+      expect(reads).toBe(2); expect(commit).not.toHaveBeenCalled();
+      expect(scope.fingerprintRef.current().full()).not.toBe(before);
+    } finally { disposeObject(rig); }
+  });
+
+  it.each(['current', 'stale-resource', 'late-fingerprint', 'late-source', 'busy', 'locked'])('selects an execution resource through the production Stage boundary: %s', async mode => {
+    const start = stage.indexOf('onSelectExecutionObject={async ');
+    const end = stage.indexOf('} onApplyExecution=', start);
+    expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
+    const expression = stage.slice(start + 'onSelectExecutionObject={'.length, end)
+      .replace("await import('./studioExecutionContext')", 'await Promise.resolve(contextModule)');
+    const entry = { id: 'actor', name: '候选', object: new THREE.Group(), locked: mode === 'locked' };
+    let fingerprint = 'before';
+    const scope = {
+      executionUnavailableRef: { current: mode === 'busy' }, animationRef: { current: null }, scrubRef: { current: null }, cancelMoveRef: { current: null }, cancelCameraPreviewRef: { current: null },
+      sceneEpochRef: { current: 1 }, fingerprintRef: { current: () => ({ full: () => fingerprint }) }, objectsRef: { current: [entry] },
+      selectObject: vi.fn(), setStatus: vi.fn(), contextModule: { captureStudioExecutionContext: vi.fn(async () => {
+        if (mode === 'late-fingerprint') fingerprint = 'changed';
+        return { revision: mode === 'stale-resource' ? 'new-r' : 'r' };
+      }) },
+    };
+    const code = compileTypeScript(`const callback = ${expression};`);
+    const select = new Function('scope', `with(scope) { ${code}; return callback; }`)(scope);
+    const run = select('actor', 'r', () => mode !== 'late-source');
+    if (mode === 'current' || mode === 'late-source') await run;
+    else await expect(run).rejects.toThrow();
+    expect(scope.selectObject.mock.calls).toEqual(mode === 'current' ? [['actor']] : []);
+    expect(entry.object.animations).toHaveLength(0);
+    expect(entry.object.position.toArray()).toEqual([0, 0, 0]);
+  });
 
   it('marks the scene dirty when an action resource is attached', () => {
     const rig = catalogRig('cc0Idle');

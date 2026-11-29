@@ -41,7 +41,27 @@ type studioExecutionSource struct {
 	Shots            []models.Shot                   `json:"shots"`
 	Dialogues        []models.Dialogue               `json:"dialogues"`
 	DialogueTimeline studioExecutionDialogueTimeline `json:"dialogue_timeline"`
+	fragments        map[uint][]ShotDialogueFragment
 }
+
+// Keep execution validation on model rows, but expose exactly the reviewed list's
+// derived dialogue/continuity projection. This representation also feeds source_hash.
+func (source studioExecutionSource) MarshalJSON() ([]byte, error) {
+	type alias studioExecutionSource
+	type row struct {
+		models.Shot
+		DialogueFragments []ShotDialogueFragment `json:"dialogue_fragments"`
+	}
+	shots := make([]row, len(source.Shots))
+	for i, shot := range source.Shots {
+		shots[i] = row{Shot: shot, DialogueFragments: source.fragments[shot.ID]}
+	}
+	return json.Marshal(struct {
+		alias
+		Shots []row `json:"shots"`
+	}{alias: alias(source), Shots: shots})
+}
+
 type studioExecutionBinding struct {
 	Character string `json:"character"`
 	ObjectID  string `json:"object_id"`
@@ -208,7 +228,7 @@ func validateStudioExecutionPlan(plan *studioExecutionPlan, source studioExecuti
 		if shot.ShotID != original.ID || shot.Duration != original.Duration || !studioExecutionTexts(shot.Evidence, true) || !studioExecutionTexts(shot.Assumptions, false) || !studioExecutionTexts(shot.Blockers, false) {
 			return fmt.Errorf("第%d镜身份、时长或依据无效", i+1)
 		}
-		evidenceText := source.Scene.Content + "\n" + original.Description + "\n" + original.Performance + "\n" + original.Blocking + "\n" + original.CameraMovement + "\n" + original.FocusSubject
+		evidenceText := source.Scene.Content + "\n" + original.Description + "\n" + original.Performance + "\n" + original.Blocking + "\n" + original.CameraMovement + "\n" + original.FocusSubject + "\n" + original.StartState + "\n" + original.EndState
 		for _, quote := range shot.Evidence {
 			if !strings.Contains(evidenceText, quote) {
 				return fmt.Errorf("第%d镜依据不在原文或导演字段中", i+1)
@@ -260,6 +280,9 @@ func validateStudioExecutionPlan(plan *studioExecutionPlan, source studioExecuti
 		} else if !hasActors && (strings.TrimSpace(original.Performance) != "" || len(original.ActionTimeline) > 0) {
 			shot.Blockers = append(shot.Blockers, "原导演表演尚未绑定可执行动作；不可用静止画面替代")
 		}
+		if strings.TrimSpace(original.StartState) != strings.TrimSpace(original.EndState) && shot.Motion == nil && !hasActors {
+			shot.Blockers = append(shot.Blockers, "首尾状态变化未绑定执行动作；不可用静止画面替代")
+		}
 		if len(original.ActionTimeline) > 1 && !hasActors {
 			shot.Blockers = append(shot.Blockers, "现有单对象直线走位不能证明覆盖多段动作时间轴")
 		}
@@ -275,9 +298,11 @@ func (s *Service) studioExecutionSource(sceneID uint) (studioExecutionSource, st
 	if source.Scene.Archived || source.Scene.DirectorSourceStale || strings.TrimSpace(source.Scene.Content) == "" {
 		return source, "", fmt.Errorf("场次已归档、正文为空或导演来源已过期")
 	}
-	if err := s.DB.Where("scene_id = ?", sceneID).Order("order_num ASC").Find(&source.Shots).Error; err != nil {
+	shots, err := NewShotService(s.DB).GetSceneShots(sceneID)
+	if err != nil {
 		return source, "", err
 	}
+	source.Shots = shots
 	if len(source.Shots) == 0 || len(source.Shots) > 64 {
 		return source, "", fmt.Errorf("需要1到64个已有导演镜头")
 	}
@@ -295,6 +320,11 @@ func (s *Service) studioExecutionSource(sceneID uint) (studioExecutionSource, st
 	if err := s.DB.Where("scene_id = ? AND project_id = ?", source.Scene.ID, source.Scene.ProjectID).Order("`order`, id").Find(&source.Dialogues).Error; err != nil {
 		return source, "", err
 	}
+	fragments, err := NewShotService(s.DB).ResolveDialogueFragments(source.Scene.ID, source.Shots)
+	if err != nil {
+		return source, "", fmt.Errorf("导演对白片段解析失败")
+	}
+	source.fragments = fragments
 	source.DialogueTimeline = buildStudioExecutionDialogueTimeline(source.Scene, source.Shots, source.Dialogues)
 	raw, err := json.Marshal(source)
 	if err != nil {

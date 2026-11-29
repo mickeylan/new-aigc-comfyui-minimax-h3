@@ -175,6 +175,39 @@ func TestStudioExecutionPlanDoesNotHideUnimplementedPerformance(t *testing.T) {
 		t.Fatal("lost unsupported camera/timeline blockers")
 	}
 }
+func TestStudioExecutionPlanDoesNotHideLegacyStateChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, end string
+		blocked          bool
+	}{
+		{"shuhan-turn", "上官若琳练功收势，姿态舒展", "上官若琳转身完毕，面向镜头，表情淡然", true},
+		{"one-sided", "", "转身完毕", true},
+		{"static", "站定", "站定", false},
+		{"whitespace", " 站定 ", "站定", false},
+		{"empty", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := studioExecutionSource{Scene: models.Scene{Content: "桃花林中收势转身"}, Shots: []models.Shot{{ID: 1, Duration: 3, StartState: tc.start, EndState: tc.end}}}
+			p := executionPlanFixture(source, "hash")
+			if tc.end != "" {
+				p.Shots[0].Evidence = []string{tc.end}
+			}
+			if err := validateStudioExecutionPlan(&p, source, executionContextFixture(), "hash"); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, blocker := range p.Shots[0].Blockers {
+				if strings.Contains(blocker, "首尾状态变化") {
+					found = true
+				}
+			}
+			if found != tc.blocked {
+				t.Fatalf("state blocker=%v want=%v", found, tc.blocked)
+			}
+		})
+	}
+}
+
 func TestStudioExecutionPlanRejectsStaleSourceAndDisabledSkillBeforeModel(t *testing.T) {
 	s, db, scene, _ := newShotRefineTestService(t, "")
 	_, hash, _ := s.studioExecutionSource(scene.ID)

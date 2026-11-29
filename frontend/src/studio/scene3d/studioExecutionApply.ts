@@ -22,7 +22,7 @@ export type StudioExecutionApplyPort = {
  * recheck authoritative source + actual resources, and reject edits at every async boundary.
  * Does not run media tasks, save a file or alter backend business data.
  */
-export async function applyStudioExecution(value: unknown, reviewed: DirectorSourceSnapshot, port: StudioExecutionApplyPort, requirements?: unknown): Promise<ScriptShotPlan> {
+async function prepareReviewedExecution(value: unknown, reviewed: DirectorSourceSnapshot, port: Omit<StudioExecutionApplyPort, 'commit'>, requirements?: unknown) {
   const baseline = port.fingerprint();
   const projectID = reviewed.scene.project_id; const sceneID = reviewed.scene.id;
   const reviewedCopy = structuredClone(reviewed);
@@ -52,6 +52,21 @@ export async function applyStudioExecution(value: unknown, reviewed: DirectorSou
     prepared.shotPlan.sceneRequirements = { ...review, sourceRevision: source.revision };
     validateScriptShotPlan(prepared.shotPlan);
   }
+  return { prepared: { ...prepared, shotPlan: prepared.shotPlan }, context, authoritative, check };
+}
+
+/** Read-only advisory check. Never materializes geometry or publishes a transaction. */
+export async function preflightStudioExecution(value: unknown, reviewed: DirectorSourceSnapshot, port: Omit<StudioExecutionApplyPort, 'commit'>, requirements?: unknown): Promise<void> {
+  const { prepared, authoritative, check } = await prepareReviewedExecution(value, reviewed, port, requirements);
+  const latest = await port.captureContext(); check();
+  if (latest.revision !== prepared.plan.context_revision) throw Error('真实资源已变化，请重新预检');
+  const latestSource = await port.readSource(); check();
+  if (latestSource.source_hash !== authoritative.source_hash) throw Error('预检期间导演来源已变化');
+}
+
+/** Explicit human confirmation is required; preflight never grants application authority. */
+export async function applyStudioExecution(value: unknown, reviewed: DirectorSourceSnapshot, port: StudioExecutionApplyPort, requirements?: unknown): Promise<ScriptShotPlan> {
+  const { prepared, context, authoritative, check } = await prepareReviewedExecution(value, reviewed, port, requirements);
   const [{ catalogAssets }, { materializeSetObject }] = await Promise.all([import('./toonflow/assetCatalog'), import('./toonflowSets')]); check();
   const catalog = new Map(catalogAssets.map(asset => [`catalog:${asset.id}`, asset]));
   const existing = new Set(context.objects.map(object => object.id));

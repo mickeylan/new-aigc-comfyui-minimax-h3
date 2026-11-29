@@ -17,6 +17,25 @@ describe('offline source scenery candidates (never an executable review)', () =>
     }
     for (const mention of result.mentions) expect(source.slice(mention.noun.start, mention.noun.end)).toBe(mention.label);
   });
+  it('retains literal peach-grove mentions from Shuhan scene 76 without inventing identity or tree counts', () => {
+    const source = '上官若琳在桃花林中收势转身，绯红宫装在落日余晖中熠熠生辉，步摇轻颤。她转身的瞬间，倾国倾城的容颜在金色光芒中格外夺目。\n上官若彤从桃林中缓步走出，淡紫宫装在花影中若隐若现。她看到姐姐后放慢脚步，目光中带着关切与温柔。';
+    const result = extractSceneryCandidates(source);
+    expect(result.mentions.map(m => m.label)).toEqual(['桃花林', '桃林']);
+    for (const m of result.mentions) {
+      expect(m.kind).toBe('place'); expect(m.quantity).toBeNull();
+      expect(source.slice(m.noun.start, m.noun.end)).toBe(m.label);
+      expect(source.slice(m.evidence.start, m.evidence.end)).toBe(m.evidence.quote);
+    }
+    expect(result.mentions[0].id).not.toBe(result.mentions[1].id);
+    expect(result.relations).toEqual([]); expect(result.coverage).toBe('lexical-candidates-only');
+    expect(result).not.toHaveProperty('entities');
+  });
+  it('does not turn a hypothetical peach grove into confirmed quantities or facts', () => {
+    const r = extractSceneryCandidates('如果有两片桃花林，桃林在水潭附近。');
+    expect(r.mentions.map(m => m.label)).toEqual(['桃花林', '桃林', '水潭']);
+    expect(r.mentions.every(m => m.quantity === null && m.concerns.join(' ').includes('语境'))).toBe(true);
+    expect(r.relations[0].concerns.join(' ')).toContain('未确认');
+  });
   it('does not invent one instance for a bare noun or add repeated mentions together', () => {
     const r = extractSceneryCandidates('黑石。黑石。');
     expect(r.mentions).toHaveLength(2);

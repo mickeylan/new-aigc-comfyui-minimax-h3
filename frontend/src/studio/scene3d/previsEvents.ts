@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-export type PrevisEvent = { kind: 'attach' | 'fire' | 'smoke' | 'scatter'; objectId: string; start: number; end: number; targetId?: string; bone?: string; offset: [number, number, number]; rotation: [number, number, number]; scale: number; velocity: [number, number, number] };
+/** Optional authored identity and trigger edges. Missing ids/targets keep the inferred
+ * overlap behaviour untouched; dependencies may only point forward in phase order. */
+export type PrevisEvent = { id?: string; dependsOn?: string[]; kind: 'attach' | 'fire' | 'smoke' | 'scatter'; objectId: string; start: number; end: number; targetId?: string; bone?: string; offset: [number, number, number]; rotation: [number, number, number]; scale: number; velocity: [number, number, number] };
+const PHASE: Record<PrevisEvent['kind'], number> = { attach: 0, scatter: 1, fire: 2, smoke: 2 };
+const phases = (a: PrevisEvent['kind'], b: PrevisEvent['kind']) => PHASE[a] <= PHASE[b];
 type Entry = { id: string; object: THREE.Object3D; locked?: boolean; splat?: unknown };
 const sessions = new WeakMap<THREE.Object3D, PrevisEvent[]>();
 export const sessionEvents = (scene: THREE.Object3D | null) => structuredClone(scene ? sessions.get(scene) ?? [] : []);
@@ -8,6 +12,16 @@ export function setSessionEvents(scene: THREE.Object3D, events: PrevisEvent[]) {
   for (const e of events) {
     if (!['attach', 'fire', 'smoke', 'scatter'].includes(e.kind) || !e.objectId || !Number.isFinite(e.start) || !Number.isFinite(e.end) || e.start < 0 || e.end <= e.start || e.end > 600 || !Number.isFinite(e.scale) || e.scale <= 0 || e.scale > 10 || [e.offset, e.rotation, e.velocity].some(v => !Array.isArray(v) || v.length !== 3 || v.some(n => !Number.isFinite(n) || Math.abs(n) > 100))) throw Error('事件时间或局部变换无效');
     if (e.kind === 'attach' && (!e.targetId || e.targetId === e.objectId || !e.bone)) throw Error('附着需要不同目标和真实骨骼名');
+    if (e.id !== undefined && (typeof e.id !== 'string' || !e.id.trim() || e.id.length > 64)) throw Error('事件ID须为1–64字符');
+    if (e.dependsOn !== undefined && (!Array.isArray(e.dependsOn) || e.dependsOn.length > 8 || e.dependsOn.some(id => typeof id !== 'string' || !id.trim() || id.length > 64))) throw Error('事件依赖须为最多8个事件ID');
+  }
+  const ids = new Set<string>();
+  for (const e of events) if (e.id !== undefined) { if (ids.has(e.id)) throw Error('事件ID重复'); ids.add(e.id); }
+  for (const e of events) for (const dependency of e.dependsOn ?? []) {
+    if (e.id !== undefined && dependency === e.id) throw Error('事件依赖不能指向自身');
+    const source = events.find(other => other.id === dependency);
+    if (!source) throw Error('依赖引用了不存在的事件ID');
+    if (!phases(source.kind, e.kind)) throw Error('暂不支持反向阶段依赖：只能按附着→飞散→火烟的顺序触发');
   }
   for (let i = 0; i < events.length; i++) for (let j = 0; j < i; j++) {
     const a = events[i], b = events[j];
@@ -15,29 +29,52 @@ export function setSessionEvents(scene: THREE.Object3D, events: PrevisEvent[]) {
   }
   if (events.some(e => e.kind === 'attach' && events.some(other => other.kind === 'scatter' && other.objectId === e.targetId && Math.max(e.start, other.start) < Math.min(e.end, other.end)))) throw Error('附着目标为飞散部件，暂不支持该组合');
   attachSamplingOrder(events);
+  samplingOrder(events);
   sessions.set(scene, structuredClone(events));
 }
-/** Attach chain: an attach may target an object that is itself attached at the same
- * time. Depth order (then external index) keeps positions stable regardless of list
- * order; overlapping cycles are rejected. Non-overlapping attaches are independent.
- * Scatter is ballistic, never a parent. */
-export function attachSamplingOrder(events: readonly PrevisEvent[]): number[] {
-  const attached = events.map((event, index) => ({ event, index })).filter(item => item.event.kind === 'attach');
-  const dependencies = new Map<number, number[]>(attached.map(item => [item.index, attached
-    .filter(other => other.index !== item.index && other.event.objectId === item.event.targetId && Math.max(item.event.start, other.event.start) < Math.min(item.event.end, other.event.end))
-    .map(other => other.index)]));
-  const depth = new Map<number, number>();
+/** Explicit authored edges (by event id) merged with the inferred same-object overlap
+ * edges. Depth then external index keeps the sample deterministic; cycles are rejected. */
+function dependencyEdges(events: readonly PrevisEvent[]) {
+  const byId = new Map<string, number>();
+  events.forEach((event, index) => { if (event.id !== undefined) byId.set(event.id, index); });
+  return new Map<number, number[]>(events.map((event, index) => {
+    const indexed = events.map((other, i) => ({ event: other, index: i })).filter(other => other.index !== index);
+    const explicit = (event.dependsOn ?? []).map(id => byId.get(id)).filter((value): value is number => value !== undefined);
+    // Same-object attach nesting is still inferred when no explicit edge says otherwise.
+    const inferred = event.kind === 'attach'
+      ? indexed.filter(other => other.event.kind === 'attach' && other.event.objectId === event.targetId && Math.max(event.start, other.event.start) < Math.min(event.end, other.event.end)).map(other => other.index)
+      : [];
+    return [index, [...new Set([...explicit, ...inferred])]];
+  }));
+}
+function orderByDepth(events: readonly PrevisEvent[], allowed: (kind: PrevisEvent['kind']) => boolean): number[] {
+  const edges = dependencyEdges(events), depth = new Map<number, number>();
   const resolve = (index: number, stack: ReadonlySet<number>): number => {
     const known = depth.get(index);
     if (known !== undefined) return known;
-    if (stack.has(index)) throw Error('附着目标形成循环依赖');
+    if (stack.has(index)) throw Error('事件依赖形成循环依赖');
     const next = new Set(stack).add(index);
     let value = 0;
-    for (const dependency of dependencies.get(index) ?? []) value = Math.max(value, resolve(dependency, next) + 1);
+    for (const dependency of edges.get(index) ?? []) value = Math.max(value, resolve(dependency, next) + 1);
     depth.set(index, value);
     return value;
   };
-  return attached.map(item => item.index).sort((a, b) => resolve(a, new Set()) - resolve(b, new Set()) || a - b);
+  return events.map((event, index) => ({ event, index })).filter(item => allowed(item.event.kind)).map(item => item.index)
+    .sort((a, b) => resolve(a, new Set()) - resolve(b, new Set()) || a - b);
+}
+/** Full sampling order: attach (parent-first) → scatter → fire/smoke, each phase depth
+ * ordered so explicit dependencies are honoured inside a phase. */
+export function samplingOrder(events: readonly PrevisEvent[]): number[] {
+  return [
+    ...orderByDepth(events, kind => kind === 'attach'),
+    ...orderByDepth(events, kind => kind === 'scatter'),
+    ...orderByDepth(events, kind => kind === 'fire' || kind === 'smoke'),
+  ];
+}
+/** Attach-only order: inferred same-object nesting plus explicit ids, parent-first.
+ * Scatter is ballistic, never a parent. */
+export function attachSamplingOrder(events: readonly PrevisEvent[]): number[] {
+  return orderByDepth(events, kind => kind === 'attach');
 }
 export function createPrevisEventRuntime(entries: readonly Entry[], duration: number, actorIds: ReadonlySet<string>, activate?: (entry: Entry) => void) {
   const scene = entries[0]?.object.parent, events = sessionEvents(scene ?? null);
@@ -73,11 +110,7 @@ export function createPrevisEventRuntime(entries: readonly Entry[], duration: nu
   // Preserve the external list (sidecar/provenance) and each phase's relative order.
   // Attach chains additionally run parent-first: a child attach reads the world
   // matrix its parent attach produced earlier in this same sample.
-  const samplingBindings = [
-    ...attachSamplingOrder(events).map(index => bindings[index]),
-    ...bindings.filter(({ event }) => event.kind === 'scatter'),
-    ...bindings.filter(({ event }) => event.kind === 'fire' || event.kind === 'smoke'),
-  ];
+  const samplingBindings = samplingOrder(events).map(index => bindings[index]);
   const particles: THREE.Points[] = [], touched = new Set<THREE.Object3D>();
   let stopped = false;
   const restore = () => {

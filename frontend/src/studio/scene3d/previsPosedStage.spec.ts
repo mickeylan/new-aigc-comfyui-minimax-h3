@@ -10,7 +10,9 @@ import { sessionEvents, setSessionEvents } from './previsEvents';
 import type { CoverageCandidate } from './previsCoverage';
 const frontend=resolve(existsSync('src/studio/scene3d')?'.':'frontend');
 const stage=readFileSync(resolve(frontend,'src/studio/scene3d/Scene3DStage.tsx'),'utf8');
-const marker='plan={scriptShots} diagnosePosed={', start=stage.indexOf(marker)+marker.length, end=stage.indexOf('} capture={() => {',start);
+const marker='plan={scriptShots} diagnosePosed={', start=stage.indexOf(marker)+marker.length;
+// The D3 callback is followed by the D4 sweep callback; slice only the D3 one.
+const end=stage.indexOf('} sweepPosed={',start) >= 0 ? stage.indexOf('} sweepPosed={',start) : stage.indexOf('} capture={() => {',start);
 if(start<marker.length || end<start) throw Error('Missing production D3 callback');
 const expression=stage.slice(start,end).replace("import('./previsPosedOcclusion')",'Promise.resolve(diagnosisModule)').replace("import('./scriptShotSampler')",'Promise.resolve(samplerModule)');
 const code=execFileSync(process.execPath,['-e',"process.stdout.write(require('esbuild').transformSync(require('fs').readFileSync(0,'utf8'),{loader:'ts'}).code)"],{cwd:frontend,input:`const callback=${expression};`,encoding:'utf8'});

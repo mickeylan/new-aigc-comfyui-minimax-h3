@@ -45,4 +45,30 @@ it('shows the non-resolved wording and disables both buttons while busy', async 
   expect(host.textContent).toContain('未自动改焦距或机位');
   const id = buildRevisionProposals(narrow, report)[0].id;
   expect(button(`应用修订提案 ${id}`).disabled).toBe(true); expect(button(`忽略修订提案 ${id}`).disabled).toBe(true);
+});const baseProps = { report: reportOf(), plan: plan(), onApply: vi.fn() };
+it('asks the model for suggestions only when the report exists, and never applies them', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const onApply = vi.fn(), requestSuggestions = vi.fn(async () => ({ summaries: [{ shotId: 's1', seconds: 1.5, finding: '取景' as const, detail: '角色越出画面右侧', evidenceFile: 'observation-001.png' }],
+    proposals: [{ shotId: 's1', seconds: 1.5, targetId: 'a', kind: 'camera-pan' as const, rationale: '水平对准即可', requiresHumanConfirmation: true as const }],
+    unanswerable: ['仅凭本报告无法判断握持是否闭合'], promptVersion: 1, validation: 'schema_and_limits_only', applied: false as const, persisted: false as const }));
+  const props = { ...baseProps, disabled: false, requestSuggestions };
+  await act(async () => root.render(<PrevisRevisionPanel {...props} />));
+  const ask = () => [...host.querySelectorAll('button')].find(b => b.textContent?.includes('请求模型修订建议')) as HTMLButtonElement;
+  await act(async () => ask().click());
+  expect(requestSuggestions).toHaveBeenCalledTimes(1);
+  expect(requestSuggestions.mock.calls[0][0]).toMatchObject({ plan: props.plan, observations: props.report.observations });
+  expect(host.textContent).toContain('s1 · 1.5秒 · 取景：角色越出画面右侧');
+  expect(host.textContent).toContain('建议 · s1 · 1.5秒 · camera-pan：水平对准即可（需人工确认）');
+  expect(host.textContent).toContain('不可判断：仅凭本报告无法判断握持是否闭合');
+  expect(onApply).not.toHaveBeenCalled();
+});
+it('shows the model failure instead of a silent empty result', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const requestSuggestions = vi.fn(async () => { throw Error('修订建议请求超时（90秒），未产生任何修改'); });
+  await act(async () => root.render(<PrevisRevisionPanel {...baseProps} disabled={false} requestSuggestions={requestSuggestions} />));
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.includes('请求模型修订建议')) as HTMLButtonElement).click());
+  expect(host.textContent).toContain('修订建议请求超时（90秒），未产生任何修改');
+  expect(host.querySelector('[aria-label="模型修订建议"]')).toBeNull();
 });

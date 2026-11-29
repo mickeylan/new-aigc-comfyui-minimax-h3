@@ -114,3 +114,43 @@ export function createStoreZip(entries: ZipEntry[], now = new Date()): Uint8Arra
   }
   return output;
 }
+/** Minimal STORE-only reader for our own delivery ZIPs. Verifies EOCD, central
+ * directory bounds, local headers, size and CRC32; rejects any compressed,
+ * encrypted, zip64 or truncated entry instead of returning partial data. */
+export function readStoreZip(input: Uint8Array, limits = { entries: 4096, bytes: 256 * 1024 * 1024 }) {
+  if (!(input instanceof Uint8Array) || input.length < 22) throw Error('ZIP为空或过短');
+  if (input.length > limits.bytes) throw Error('ZIP超过256MiB上限');
+  const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+  let eocd = -1;
+  for (let i = input.length - 22; i >= Math.max(0, input.length - 65557); i--) if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw Error('ZIP缺少中央目录结尾');
+  if (eocd + 22 + view.getUint16(eocd + 20, true) !== input.length) throw Error('ZIP结尾注释长度与文件不符');
+  if (view.getUint16(eocd + 4, true) !== 0 || view.getUint16(eocd + 6, true) !== 0) throw Error('不支持分卷ZIP');
+  const count = view.getUint16(eocd + 10, true);
+  if (!count || count > limits.entries) throw Error('ZIP条目数无效或超过4096');
+  const size = view.getUint32(eocd + 12, true), start = view.getUint32(eocd + 16, true);
+  if (start + size > eocd || start > input.length) throw Error('ZIP中央目录越界');
+  const decoder = new TextDecoder(); const entries: ZipEntry[] = [], seen = new Set<string>();
+  let offset = start;
+  for (let i = 0; i < count; i++) {
+    if (offset + 46 > input.length || view.getUint32(offset, true) !== 0x02014b50) throw Error('ZIP中央目录条目损坏');
+    const flags = view.getUint16(offset + 8, true), method = view.getUint16(offset + 10, true);
+    const crc = view.getUint32(offset + 16, true), packed = view.getUint32(offset + 20, true), original = view.getUint32(offset + 24, true);
+    const nameLength = view.getUint16(offset + 28, true), extraLength = view.getUint16(offset + 30, true), commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    if (flags & 0x1) throw Error('不支持加密ZIP'); if (method !== 0) throw Error('只支持STORE未压缩ZIP');
+    if (packed !== original || packed > limits.bytes) throw Error('ZIP条目大小无效或是zip64');
+    const name = decoder.decode(input.subarray(offset + 46, offset + 46 + nameLength));
+    if (!name || name.includes('/0') || seen.has(name)) throw Error('ZIP条目名重复或无效');
+    seen.add(name);
+    if (localOffset + 30 > input.length || view.getUint32(localOffset, true) !== 0x04034b50) throw Error('ZIP本地头损坏');
+    const localName = view.getUint16(localOffset + 26, true), localExtra = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localName + localExtra, dataEnd = dataStart + packed;
+    if (dataEnd > input.length) throw Error('ZIP条目数据越界或被截断');
+    const data = input.slice(dataStart, dataEnd);
+    if (crc32(data) !== crc) throw Error(`ZIP条目校验失败：${name}`);
+    entries.push({ name, data });
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return entries;
+}

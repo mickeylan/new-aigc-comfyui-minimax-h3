@@ -123,3 +123,45 @@ C3（ADR-0033）已接执行片段源区间与速率：`ExecutionBeat.timing` �
 R1（ADR-0034）已接观察证据→受控修订提案（确定性半程）：`buildRevisionProposals` 只根据报告机位与执行角色位置投影，角色越出 ±0.95 才提出“仅水平对准目标”的建议，含证据与预测 NDC、是否足够、恒需人工确认，上限 64 条；`applyRevisionProposal` 只改该镜 target，过期/非法拒绝且不改入参。6 项用例通过（首轮 2 项是我用例假设错误）；全量 92 文件 1021/1021、build exit0。不接 UI、不调用模型、不读像素、无 schema 变更；模型侧提示词草案已提交逐字审阅，未获批前不写入任何文件。证据 `.rscode/r1-evidence.json`；未提交推送。
 
 R1b 已接面板与获批提示词存档：`PrevisRevisionPanel` 列出确定性取景提案，逐条应用/忽略，应用只改机位目标、清空报告要求重新观察，3 项组件用例通过；`Scene3DStage` 仅在观察完成时保留报告。提示词逐字获批并存为 `docs/previs-revision-prompt-v1.md`，未接入调用路径。全量 93 文件 1024/1024、build exit0；首次全量命中原有 flaky `DirectorSourcePanel.spec.tsx:73`，单独重跑 15/15、全量重跑通过，未改文件未改断言。
+
+E9（ADR-0035）已接显式事件依赖 ID：`PrevisEvent` 新增可选 `id`（1–64、唯一）与 `dependsOn`（≤8、不得自引/引用不存在），阶段固定为附着0→飞散1→火烟2，只允许同阶段或向后阶段依赖，反向直接拒绝；`samplingOrder` 按“阶段→深度→原序号”排序，显式边与既有重叠推断边合并，环抛“事件依赖形成循环依赖”；不写 ID 时 E7/E8 推断行为不变。旁档 version 1 严格键表加入两字段并做同等校验，版本号未升。6 项新用例（无重叠显式序、无 ID 推断不变、五类非法、环不写会话、飞散→特效正向依赖、旁档往返）通过，既有事件/旁档/链式/接力/依赖/审阅/面板 90/90 无回退。不声称通用 DAG 触发图：无谓词、无跨镜、无事件取消，反向阶段不排序。
+
+D4（ADR-0036）已接连续骨姿扫掠：`sweepPosedSubjects` 按 0.05–2 秒间隔（默认0.25）加动作段边界采样 CPU 顶点 AABB，帧上限60（超限报错不截断）、顶点样本预算300000，沿用 D3 的 18 条射线与 finally stop 还原；返回 `policy:'posed-subject-aabb-sweep-v1'`、帧/命中帧/首次命中秒与 `continuity:'discrete-sweep-between-samples-unknown'`。`CoveragePanel` 新增按钮与结果行（显式“采样之间未知”），`Scene3DStage` 以与 D3 相同的 epoch/计划引用/指纹/事件快照校验接线。4 项扫掠几何用例（三时刻漏检的短暂遮挡可被命中、确定性、预算/间隔拒绝且必停、无遮挡诚实为0）+ D4 UI 5 项 + D4 生产回调 2 项通过；重构后 D3 12+7 项无回退。首轮 4 项失败全是夹具问题：缺 `beats`、stub 不动画、无遮挡几何放错，修正夹具后通过，产品未因测试改动。仍不声称采样之间或像素级无遮挡。
+
+F4（ADR-0037）已完成合成大场景真实 WebGL 测量：600 共享材质盒、1024² PCF 阴影、640×360，产品代理实测 draw calls 1201→3（0.25%）、CPU 中位帧时 1.0→0.7ms（含 finish 同步）、逐字节像素差 3/921600 分量、最大通道差 7/255，即**不逐字节等价**；据此修正 ADR-0032 的“像素等价”措辞为“标志/分组等价，像素近似”。GPU 计时扩展存在但未读取 GPU 毫秒；未在真实产品 Stage/多机位/动画下测量，不声称帧率或阴影质量收益。夹具 `.rscode-f4-gpu.html` 不入库；首轮失败为逐网格材质（0合批）、未 reset calls（1802）、three 模块双实例（全部被排除）三项夹具错误，产品代码未改。
+
+本轮最终独立全量 Vitest exit0：96 文件、1041/1041（日志 `.rscode/graph-sweep-final-vitest.log`）；`vite build frontend` exit0（`.rscode/graph-sweep-final-build.log`）。npm 包装器在本机 Node v26.13.1 + npm 11.20.0 下执行 `npm exec` 稳定报 `Class extends value undefined`（minipass-flush/cacache），因此本轮全量与构建改用项目本地 `frontend/node_modules/.bin/{vitest,vite}`；这是本机工具链问题，不能记为“npm test 通过”。完整 `npm test` 仍已知失败（`studio-imports.test.mjs:66` 跟踪文件 import 未跟踪文件），未绕过。改动仍未暂存、未提交、未推送。
+
+C4（ADR-0038）已接单段拖动移动：`moveExecutionBeat` 只改段起止、时长/片段/`timing`/根端点/机位不变，须完整在镜内且不越过相邻段，审计 `operation:'move-beat'`；面板移动模式支持指针拖动、滑杆与数字输入，需理由与显式暂存。12 项契约用例 + 3 项 UI 用例通过；首轮 UI 3/3 失败是夹具相邻段位置不一致触发镜内执行校验，1 项单测是重叠用例起点写错，均修正用例、产品未改。`vite build frontend` exit 0。仍不做多轨分组、跨镜重排、自动补间或 Stage 目视拖动验收。
+
+E10（ADR-0039）已接旁档真实文件往返：面板新增文件选择（先按 128KiB 拒绝、`file.text()`、复用同一解析与预览草稿、不自动写），下载路径不变。2 项组件用例 + 隔离真实 Chromium（追加火事件→下载 Blob 462 字节→构造 File 经 DataTransfer 导入→确认替换后与下载 events 逐字节相等；异来源被拒绝）通过；证据 `.rscode/e-roundtrip-evidence.json`。下载 `anchor.click()` 被夹具拦截，故不是磁盘下载回读；场景 v6/v7 整档往返仍未做。
+
+F5（ADR-0040）已接 Stage 合批测量硬化：新 `measureProxyBenefit` 直接/代理各渲染 N 帧（1–10），每帧后 `gl.finish()` 取 CPU 中位，读回 RGBA 比较分量差与最大通道差，报告 GPU 计时扩展状态但不读取毫秒；视口为空/超过400万像素/帧数非法直接拒绝。按钮信号改为 draw calls、网格/代理、CPU 中位、像素差与 GPU 状态，并保留“仅本次机位”声明。3 项模块用例通过（首轮 1 项是我把 2 个差异分量算成 3）；build exit 0。真实产品场景上的执行与帧率结论仍未做。
+
+G4（ADR-0041）已接已下载交付 ZIP 的磁盘回读：`readStoreZip` 只支持 STORE，校验 EOCD/目录/本地头/非加密/非 zip64/条目数/总大小，并逐条重算 CRC；`verifyDeliveryZip` 要求三成员与 JSON 对象 manifest；Stage 新增本地文件输入，只读校验并显示结果，不上传不写存档。4 项 ZIP 读取用例 + 4 项交付校验用例 + 隔离真实 Chromium（377 字节 File→arrayBuffer→3 项/manifest；篡改数据字节被 CRC 拒绝）通过；build exit 0。首轮 2 处失败为截断/过短断言写错。仍不自动读取下载目录、不解码内层 PNG/WebM、无音频；未在真实下载文件上做点击→校验端到端。
+
+本轮最终独立全量 Vitest exit0：**100 文件、1069/1069**（日志 `.rscode/final-c4-e10-f5-g4-vitest.log`），`vite build frontend` exit0（`.rscode/final-c4-e10-f5-g4-build.log`）；`git diff --check -- frontend/src/studio/scene3d docs` exit0，`git diff --cached --name-only` 为空，5173 无监听。npm 包装器仍因本机 Node v26.13.1 + npm 11.20.0 的 minipass-flush 崩溃，全量改用 `frontend/node_modules/.bin/vitest`，不记为 `npm test` 通过。本轮仍未提交、未推送；用户 H3 模板未触碰。
+
+C5（ADR-0042）已接连续段整组平移：`moveExecutionBeatGroup` 对同一角色连续范围整体平移，段间相对时序/时长/片段/入点速率/根端点/机位不变，整组须在镜内且不与范围外相邻段重叠，审计 `operation:'move-beat-group'`；面板新增起段/止段/平移量入口与显式暂存，SetTemplatePanel 接线只暂存草稿。12 项契约 + 2 项 UI 用例通过；首轮失败为我的夹具用首尾相接段做正平移（必然冲突）与一处审计期望写错、UI 用例把合法平移到镜尾当作越界，均修正用例，产品未改。仍不支持跨角色成组、非连续多选、跨镜重排。
+
+D5（ADR-0043）已接屏幕栅格可见率：`probeScreenVisibility` 在起中尾三时刻用真实 `PerspectiveCamera(fov,aspect)` + `Raycaster` 在 grid×grid 方格中心投射，输出每个主体 `samples/hits/visible/blocked/visibleRatio`，`policy:'screen-grid-aabb-v1'`、`caveat:'square-ndc-sampling-not-pixels'`、`finally stop`；面板新增按钮与“采样非像素”结果行，Stage 用真实画幅比接线并在懒加载前后校验 epoch/计划/指纹/事件。8 项模块 + 4 项 UI + 2 项生产回调用例通过；首轮 `subjectId` 被写成 Mesh 对象（真实缺陷已修），随后 2 项失败是 8×8/4×4 栅格中心打不到该尺寸主体（采样分辨率耦合，非实现缺陷），改 16×16 并断言真实 0.75。仍不测像素/透明度/环境遮挡。
+
+C6（ADR-0044）已接多条范围整组平移：`moveExecutionBeatRanges` 接收 1–8 条范围，可跨角色、同角色可不相邻，全部先校验再统一写入（任一条越界/冲突整批不写、输入计划不变），审计为单条 `operation:'move-beat-ranges'` 并逐条记录前后时间；面板新增“多条整组平移（可跨角色、可不相邻）”文本行入口与显式暂存，SetTemplatePanel 接线只暂存草稿。7 项契约 + 2 项 UI 用例通过；首轮失败为我的夹具同时写 motion 与 execution（校验明确禁止混用）、角色间距不足，以及 UI 用例角色名写错与转义把两行合成一行，均修正用例，产品未改。仍不支持段序重排、跨镜移动、时间轴框选多选。
+
+G5（ADR-0045）在 G4 之上补内层媒体：`verifyDeliveryZip` 变异步，把 `reference-pack.zip` 再读一层并列出条目，PNG 用 `createImageBitmap` 取真实宽高（失败/尺寸非法一律 `decoded:false` 并给原因，绝不记为通过），WebM 只核字节长度并明说无音频通路，`audio` 固定 `'none'`；子包不是 ZIP 时给 `nested` 提示。UI 结果行显示项数/解码数/宽高与逐项未解码原因。8 项用例通过（原 4 项按异步 API 更新）；首轮 1 项失败是我把成功解码的 good.png 也断言成未解码，用户例错误修正，产品未改。全量 104 文件 1112/1112、构建 exit0。仍不做像素内容校验、视频帧解码与音频，也未对真实交付包做浏览器目视验收。
+
+C7（ADR-0046）已接跨镜整段搬运：`moveExecutionBeatAcrossShots` 在两个已有该角色轨道的镜头间搬运一段，要求作者显式给出起点/终点，工具只校验目标镜与源镜的位置衔接（不接就指名坐标拒绝）与时间边界/重叠，审计 `operation:'move-beat-cross-shot'`；面板新增目标镜/新起点/起终点XZ入口与显式暂存，SetTemplatePanel 只暂存草稿。5 项契约 + 2 项 UI 用例通过；首轮 2/5 失败是我把坐标传成数组、以及断裂夹具本身已违规，均用户例错误修正，产品未改。**不重建姿态、不重算根轨迹、不补间**；整镜重排与跨镜整组未做。全量 105 文件 1119/1119、构建 exit0。
+
+## 追加：A3/B3 受控修订建议调用（ADR-0047）
+
+`docs/previs-revision-prompt-v1.md` 的提示词在收到用户“接入真实模型调用”的明确批准后已接入唯一调用路径 `POST /api/studio/previs-revision/suggest`（只读、逐字提示词有测试守卫、信封强制 `applied/persisted=false`、每条建议必须 `requiresHumanConfirmation`）。已用库中已配置的 MiniMax Coding Plan 完成两次真实调用（5.33s 与 12.83s，均 200、均需人工确认，输出非确定）；`PREVIS_REAL_DB` 只读门控测试可复现，`go run .` 因落到 go-build 临时目录空库会返回 502；仍未做像素级判断、未自动应用、未标记视觉通过。
+
+## 追加：C8–C10 / D6 / E11 / G6–G7 与真实浏览器修复
+
+详见ADR-0048–0053与路线表最新章节。整镜重排、跨镜整组搬运、跨轨道框选均有模块和面板接线。D6已修正旧版错误的深度清除/遮挡物染红，改为每主体独立轮廓/其他对象深度/可见蒙版3遍，真实WebGL验证无遮挡1、全挡0、半挡0.8659及主体互挡0/1，仍不代表视觉批准。
+
+目录按解压后三成员结构校验两个子ZIP，不再把子包误作总包；WebM首帧、监听竞态、失败口径与释放已修复，真实Chromium VP8三时刻解码通过。OPFS真实目录句柄成功/坏manifest拒绝通过，但原生系统目录选择器未由人选择。
+
+E11复用操作锁/epoch/指纹与multipart来源关联，比较不可变提交快照；真实挂载Stage的64对象/2镜v6经隔离内存库与临时目录保存、回读、重建、再导出，12项字段严格相等、相机最大差1.78e-15（按1e-9容差，非字节一致）。F5同一Stage场景draw calls79→17，CPU中位3→2ms，32×18像素差0；不作GPU毫秒/帧率结论。用户库未写、测试服务及Vite已停止。
+
+独立全量Vitest exit0：116文件1191/1191；Vite build exit0；后端SceneArchive/PrevisRevision定向测试ok。真实剧情Stage目视、v7完整浏览器往返、原生目录对话框、GPU计时及音频仍不冒充完成；所有变更未暂存/未提交/未推送。

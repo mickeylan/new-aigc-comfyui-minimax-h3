@@ -10,11 +10,18 @@ import * as THREE from "three";
 import CoveragePanel from './CoveragePanel';
 import PrevisRevisionPanel from './PrevisRevisionPanel';
 import { applyRevisionProposal } from './previsRevision';
+import { requestRevisionSuggestions } from './previsRevisionSuggest';
 import PrevisSeekPanel from './PrevisSeekPanel';
 import PrevisEventsPanel from './PrevisEventsPanel';
 import { createPrevisEventRuntime, sessionEvents, setSessionEvents } from './previsEvents';
 import { captureEventSidecarSource } from './previsEventSidecar';
 import { createStaticSceneProxy } from './staticSceneProxy';
+import { measureProxyBenefit } from './staticProxyMeasure';
+import { measureProxyGpu } from './staticProxyGpuMeasure';
+import { verifyDeliveryZip } from './deliveryZipVerify';
+import { deliveryDirectorySupported, scanDeliveryDirectory } from './deliveryDirectoryScan';
+import { decodeWebmFrames } from './webmFrameDecode';
+import { roundTripSceneArchive } from './sceneArchiveRoundTrip';
 import { SceneOperations, SceneSaveGuard, buildSceneFingerprint, canMoveEntry, materialRevision, type SceneFingerprint } from './sceneSafety';
 import { sequenceTiming, sequenceSampleTime } from './sequenceTiming';
 import { referencePlaneMaterial } from './referenceAlpha';
@@ -907,6 +914,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   const observationCancelRef = useRef<AbortController | null>(null);
   const staticProxyRef = useRef<ReturnType<typeof createStaticSceneProxy> | null>(null);
   const [staticProxyEnabled, setStaticProxyEnabled] = useState(false);
+  const [deliveryCheck, setDeliveryCheck] = useState('');
   const [batchSignal, setBatchSignal] = useState('尚未测量draw calls；未视觉验收');
   // 导出首尾帧时算出来的运镜文案：首尾帧只锚两端，中间怎么动得靠这句话写进提示词。
   const [firstLastNote, setFirstLastNote] = useState("");
@@ -1023,7 +1031,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       const motion = motionBaselineRef.current.get(e.id);
       return { id: e.id, name: e.name, p: (scrub ? scrub.session.position : motion ? motion.position : e.object.position)?.toArray(), q: (scrub ? scrub.session.quaternion : motion ? motion.quaternion : e.object.quaternion)?.toArray(), s: (motion?.scale ?? e.object.scale).toArray(), visible: e.object.visible, locked: !!e.locked, plane: e.plane, source: e.mediaSource, splat: e.splatUrl, pose: scrub ? scrub.pose : animationRef.current?.id === e.id ? animationRef.current.pose : motion ? motion.pose : serializeBonePose(e.object), initial: e.initialBonePose,
         // 动作资源也是场景内容：加入/替换动作必须触发未保存提示，否则重开会静默丢动作。
-        clips: e.object.animations.map(clip => `${clip.uuid}:${clip.name}@${clip.duration}#${clip.tracks.length}`).join("|"),
+        clips: e.object.animations.map(clip => JSON.stringify(clip.toJSON())),
         materials: (() => { const rows: unknown[] = []; e.object.traverse(o => { if (isPoseEditorHelper(o)) return; const m = (o as THREE.Mesh).material; if (m) for (const v of Array.isArray(m) ? m : [m]) rows.push(materialRevision(v as THREE.MeshStandardMaterial)); }); return rows; })() };
     }),
   );
@@ -1185,8 +1193,8 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (!container) return;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#121316");
     sceneRef.current = scene;
+    scene.background = new THREE.Color("#121316");
 
     const camera = new THREE.PerspectiveCamera(
       45,
@@ -5212,6 +5220,10 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 const entry = addObject(object, name);
                 if (!entry) disposeSceneEntry({ id: '', name, object });
               }} />
+            </>}
+          </details>
+          <details aria-label="预演审阅与交付" className="mt-2 border-t border-white/10 pt-2">
+            <summary className="cursor-pointer text-xs">预演审阅与交付</summary>
               <button type="button" disabled={Boolean(busy) || !!shotPlayback || !scriptShots} onClick={async () => {
                 if (executionUnavailableRef.current || observationCancelRef.current || !designShotPlanRef.current) return;
                 stopAnimation();
@@ -5245,6 +5257,72 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 finally { observationCancelRef.current = null; operation.finish(); setBusy(null); }
               }}>导出时序观察与运行诊断（含审阅页，未视觉批准）</button>
               <button type="button" disabled={Boolean(busy) || !!shotPlayback || !scriptShots} onClick={() => scriptShots && void exportShotReferencePack(scriptShots, true)}>导出统一参考交付包（PNG＋HTML/CSV/EDL，24fps，无音视频）</button>
+              <button type="button" disabled={Boolean(busy) || !!shotPlayback || !objectsRef.current.length} onClick={async () => {
+                if (executionUnavailableRef.current) return;
+                const before = fingerprintRef.current().full(), epoch = sceneEpochRef.current;
+                const isCurrent = () => epoch === sceneEpochRef.current && fingerprintRef.current().full() === before;
+                const operation = operationsRef.current.start('正在整档保存并回读校验…');
+                setBusy('正在整档保存并回读校验…'); setError(null);
+                try {
+                  const document0 = await buildSceneDocument();
+                  if (!isCurrent()) throw Error('导出期间场景已变化，未提交存档');
+                  const result = await roundTripSceneArchive(document0, {
+                    isCurrent,
+                    uploadBody: json => sceneArchiveFormBody(json, '整档往返校验.json', studioContext?.projectId ?? (Number(archiveProjectId) || null), studioContext?.sceneId),
+                    verifyCreated: saved => {
+                      if (studioContext && (saved.project_id !== studioContext.projectId || saved.scene_id !== studioContext.sceneId)) {
+                        throw Error(`存档 #${saved.id} 已提交，但后端未确认场次关联；请核对，不要重复上传`);
+                      }
+                    },
+                  });
+                  setStatus(result.equal
+                    ? `整档往返一致：存档 #${result.id}，${result.bytes}字节，version ${result.version ?? '未标注'}；JSON规范化内容等价，仅证明保存/读回未失真，不代表画面通过。`
+                    : `整档往返不一致：${result.differences.join('；')}（不作任何自动修复）`);
+                } catch (cause) { if (epoch === sceneEpochRef.current) setError(cause instanceof Error ? cause.message : String(cause)); }
+                finally { operation.finish(); if (epoch === sceneEpochRef.current) setBusy(null); }
+              }}>整档保存并回读校验（会写入一条存档）</button>
+              <label>校验已下载的交付ZIP（本地文件，只读，不入库）<input type="file" accept="application/zip,.zip" aria-label="校验交付ZIP文件" onChange={async e => {
+                const file = e.target.files?.[0]; e.target.value = '';
+                if (!file) return;
+                try {
+                  if (file.size > 256 * 1024 * 1024) throw Error('ZIP超过256MiB上限');
+                  const bytes = new Uint8Array(await file.arrayBuffer());
+                  const result = await verifyDeliveryZip(bytes);
+                  const decoded = result.media.filter(item => item.decoded);
+                  const media = result.media.length
+                    ? `内层媒体${result.media.length}项，成功解码${decoded.length}项${decoded.length ? `（${decoded.map(item => `${item.name} ${item.width}×${item.height}`).join('、')}）` : ''}${result.media.filter(item => !item.decoded).map(item => `；${item.name}：${item.detail ?? '未解码'}`).join('')}`
+                    : '未发现内层PNG/WebM';
+                  setDeliveryCheck(`交付ZIP校验通过：${result.entries}项/${result.bytes}字节；含reference-pack.zip、video-delivery.zip、delivery.json；${media}${result.nested ? `；${result.nested}` : ''}；无音频（本产品无音频通路）。`);
+                } catch (cause) { setDeliveryCheck(`交付ZIP校验失败：${cause instanceof Error ? cause.message : String(cause)}`); }
+              }} /></label>
+              {deliveryCheck && <p role="status">{deliveryCheck}</p>}
+              <button type="button" disabled={Boolean(busy) || !deliveryDirectorySupported()} title={deliveryDirectorySupported() ? '需要你手动选择下载目录；本工具只读三个交付成员' : '当前浏览器不支持选择目录'} onClick={async () => {
+                if (!deliveryDirectorySupported()) { setDeliveryCheck('当前浏览器不支持选择下载目录，请改用“校验已下载的交付ZIP”手动选择文件'); return; }
+                try {
+                  const scan = await scanDeliveryDirectory(() => (globalThis as unknown as { showDirectoryPicker: (options: object) => Promise<never> }).showDirectoryPicker({ mode: 'read' }));
+                  setDeliveryCheck(scan.verified && scan.failures.length === 0
+                    ? `下载目录「${scan.directory || '未命名'}」校验通过：${scan.verified.entries}项/${scan.verified.bytes}字节；文件${scan.files.join('、')}；无音频（本产品无音频通路）。`
+                    : `下载目录「${scan.directory || '未命名'}」未通过：${scan.failures.join('；') || '未找到可校验的交付成员'}；文件${scan.files.join('、') || '无'}。`);
+                } catch (cause) { setDeliveryCheck(`读取下载目录失败：${cause instanceof Error ? cause.message : String(cause)}`); }
+              }}>选择下载目录并校验交付</button>
+              <button type="button" disabled={Boolean(busy)} onClick={async () => {
+                const input = document.querySelector<HTMLInputElement>('[aria-label="解码交付视频帧"]');
+                input?.click();
+              }}>解码交付视频帧（0.0/0.5/1.0秒）</button>
+              <input type="file" accept="video/webm,.webm" aria-label="解码交付视频帧" className="hidden" onChange={async event => {
+                const file = event.target.files?.[0]; event.target.value = '';
+                if (!file) return;
+                try {
+                  const report = await decodeWebmFrames(file, [0, 0.5, 1], {
+                    createVideo: () => { const video = document.createElement('video'); video.muted = true; video.preload = 'auto';
+                      return video as unknown as never; },
+                    createCanvas: (width, height) => { const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height; return canvas; },
+                  });
+                  setDeliveryCheck(report.decoded
+                    ? `交付视频帧解码：${report.duration === null ? '时长未知' : `时长${report.duration.toFixed(2)}秒`}；${report.samples.map(sample => `${sample.seconds}秒 ${sample.width}×${sample.height} 平均亮度${sample.meanLuma} 非黑${sample.nonBlackRatio}`).join(' · ')}；只核对可解码与亮度，不评价表演，无音频通路。`
+                    : `交付视频帧未解码：${report.detail ?? '未知原因'}（未通过）`);
+                } catch (cause) { setDeliveryCheck(`交付视频帧解码失败：${cause instanceof Error ? cause.message : String(cause)}`); }
+              }} />
               <button type="button" disabled={!observationCancelRef.current} onClick={() => observationCancelRef.current?.abort()}>取消观察诊断</button>
               <label><input type="checkbox" checked={staticProxyEnabled} disabled={Boolean(busy) || !!shotPlayback} onChange={e => {
                 staticProxyRef.current?.dispose(); staticProxyRef.current = e.target.checked ? createStaticSceneProxy() : null; setStaticProxyEnabled(e.target.checked); setBatchSignal('配置已改变，请重新测量draw calls；未视觉验收');
@@ -5254,10 +5332,28 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 if (!renderer || !scene || !camera || !proxy || executionUnavailableRef.current) return;
                 const excluded = new Set(scriptShots?.shots.flatMap(s => [...(s.motion ? [s.motion.targetId] : []), ...(s.execution?.actors ?? []).map(a => a.targetId)]) ?? []);
                 if (selectedId) excluded.add(selectedId);
-                renderer.render(scene, camera); const before = renderer.info.render.calls;
-                const result = proxy.render(scene, objectsRef.current, excluded, () => renderer.render(scene, camera)); const after = renderer.info.render.calls;
-                setBatchSignal(`实测draw calls ${before} → ${after}；${result.batchedMeshes}网格/${result.proxyCount}代理。仅本次机位采样，不代表像素一致性或帧率已通过。`);
-              }}>测量合批前后draw calls</button><p>{batchSignal}</p>
+                try {
+                  const measure = measureProxyBenefit({ renderer, scene, camera, entries: objectsRef.current, excluded, proxy, frames: 3 });
+                  setBatchSignal(`实测draw calls ${measure.before.drawCalls} → ${measure.after.drawCalls}；${measure.batchedMeshes}网格/${measure.proxyCount}代理；CPU中位(含finish) ${measure.before.cpuMs} → ${measure.after.cpuMs}ms；像素${measure.pixels.width}×${measure.pixels.height}差${measure.pixels.differingComponents}分量/最大${measure.pixels.maxChannelDelta}；GPU计时${measure.gpuTimer === 'unavailable' ? '不可用' : '扩展存在但未读取'}。仅本次机位，不代表帧率或视觉验收。`);
+                } catch (cause) { setBatchSignal(String(cause)); }
+              }}>测量合批前后draw calls</button>
+              <button type="button" disabled={!staticProxyEnabled || Boolean(busy) || !!shotPlayback} onClick={async () => {
+                const renderer = rendererRef.current, scene = sceneRef.current, camera = cameraRef.current, proxy = staticProxyRef.current;
+                if (!renderer || !scene || !camera || !proxy || executionUnavailableRef.current) return;
+                const epoch = sceneEpochRef.current, baseline = fingerprintRef.current().full();
+                const isCurrent = () => epoch === sceneEpochRef.current && baseline === fingerprintRef.current().full() && proxy === staticProxyRef.current;
+                const excluded = new Set(scriptShots?.shots.flatMap(s => [...(s.motion ? [s.motion.targetId] : []), ...(s.execution?.actors ?? []).map(a => a.targetId)]) ?? []);
+                if (selectedId) excluded.add(selectedId);
+                const operation = operationsRef.current.start('正在读取GPU耗时…'); setBusy('正在读取GPU耗时…');
+                try {
+                  const result = await measureProxyGpu({ gl: renderer.getContext() as WebGL2RenderingContext, isCurrent,
+                    direct: () => renderer.render(scene, camera),
+                    proxied: () => { proxy.render(scene, objectsRef.current, excluded, () => renderer.render(scene, camera)); },
+                  });
+                  setBatchSignal(`GPU实测中位 ${result.beforeMs.toFixed(3)} → ${result.afterMs.toFixed(3)}ms（各${result.frames}帧，${result.source}）。仅本次机位，不代表屏幕FPS或视觉验收。`);
+                } catch (cause) { if (epoch === sceneEpochRef.current) setBatchSignal(`GPU测量未完成：${cause instanceof Error ? cause.message : String(cause)}`); }
+                finally { operation.finish(); if (epoch === sceneEpochRef.current) setBusy(null); }
+              }}>测量合批前后GPU毫秒（不代表FPS）</button><p>{batchSignal}</p>
               <PrevisEventsPanel disabled={Boolean(busy) || !!shotPlayback} sceneKey={String(sceneEpochRef.current)} timelineDuration={() => designShotPlanRef.current?.shots.at(-1)?.end} list={() => {
                 if (executionUnavailableRef.current) throw Error('场景忙碌');
                 return objectsRef.current.filter(e => !e.splat && e.object.visible && !e.locked).map(e => { const bones: string[] = []; e.object.traverse(o => { if ((o as THREE.Bone).isBone) bones.push(o.name); }); return { id: e.id, name: e.name, bones }; });
@@ -5304,6 +5400,55 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 const result = diagnosePosedSubjects(shot, candidates, objectsRef.current, () => createScriptShotSampler(sourcePlan, { camera, controls, entries: () => objectsRef.current, environment: environmentRef.current, baselines: motionBaselineRef.current, isCurrent: () => sceneEpochRef.current === epoch }));
                 assertCurrent();
                 return result;
+              }} sweepPosed={async (shotId, candidates, revision, sourcePlan) => {
+                const epoch = sceneEpochRef.current, planKey = JSON.stringify(sourcePlan), eventsKey = JSON.stringify(sessionEvents(sceneRef.current));
+                const assertCurrent = () => {
+                  if (executionUnavailableRef.current || sceneEpochRef.current !== epoch || designShotPlanRef.current !== sourcePlan || JSON.stringify(sourcePlan) !== planKey || fingerprintRef.current().full() !== revision || JSON.stringify(sessionEvents(sceneRef.current)) !== eventsKey) throw Error('骨姿扫掠来源已失效');
+                };
+                assertCurrent();
+                const [{ sweepPosedSubjects }, { createScriptShotSampler }] = await Promise.all([import('./previsPosedOcclusion'), import('./scriptShotSampler')]);
+                assertCurrent();
+                const camera = cameraRef.current, controls = controlsRef.current, shot = sourcePlan.shots.find(s => s.id === shotId);
+                if (!camera || !controls || !shot) throw Error('视口或镜头未就绪');
+                const result = sweepPosedSubjects(shot, candidates, objectsRef.current, () => createScriptShotSampler(sourcePlan, { camera, controls, entries: () => objectsRef.current, environment: environmentRef.current, baselines: motionBaselineRef.current, isCurrent: () => sceneEpochRef.current === epoch }));
+                assertCurrent();
+                return result;
+              }} sampleScreen={async (shotId, candidates, revision, sourcePlan) => {
+                const epoch = sceneEpochRef.current, planKey = JSON.stringify(sourcePlan), eventsKey = JSON.stringify(sessionEvents(sceneRef.current));
+                const assertCurrent = () => {
+                  if (executionUnavailableRef.current || sceneEpochRef.current !== epoch || designShotPlanRef.current !== sourcePlan || JSON.stringify(sourcePlan) !== planKey || fingerprintRef.current().full() !== revision || JSON.stringify(sessionEvents(sceneRef.current)) !== eventsKey) throw Error('屏幕采样来源已失效');
+                };
+                assertCurrent();
+                const [{ probeScreenVisibility }, { createScriptShotSampler }] = await Promise.all([import('./previsScreenVisibility'), import('./scriptShotSampler')]);
+                assertCurrent();
+                const camera = cameraRef.current, controls = controlsRef.current, shot = sourcePlan.shots.find(s => s.id === shotId);
+                if (!camera || !controls || !shot) throw Error('视口或镜头未就绪');
+                const aspect = FRAME_VIDEO_SIZES[frameRef.current].width / FRAME_VIDEO_SIZES[frameRef.current].height;
+                const result = candidates.map(candidate => probeScreenVisibility(shot, candidate, objectsRef.current, () => createScriptShotSampler(sourcePlan, { camera, controls, entries: () => objectsRef.current, environment: environmentRef.current, baselines: motionBaselineRef.current, isCurrent: () => sceneEpochRef.current === epoch }), { aspect }));
+                assertCurrent();
+                return result;
+              }} samplePixels={async (shotId, candidates, revision, sourcePlan) => {
+                const epoch = sceneEpochRef.current, planKey = JSON.stringify(sourcePlan), eventsKey = JSON.stringify(sessionEvents(sceneRef.current));
+                const assertCurrent = () => {
+                  if (executionUnavailableRef.current || sceneEpochRef.current !== epoch || designShotPlanRef.current !== sourcePlan || JSON.stringify(sourcePlan) !== planKey || fingerprintRef.current().full() !== revision || JSON.stringify(sessionEvents(sceneRef.current)) !== eventsKey) throw Error('像素采样来源已失效');
+                };
+                assertCurrent();
+                const [{ probePixelVisibility }, { createScriptShotSampler }] = await Promise.all([import('./previsPixelVisibility'), import('./scriptShotSampler')]);
+                assertCurrent();
+                const camera = cameraRef.current, controls = controlsRef.current, renderer = rendererRef.current, scene = sceneRef.current;
+                const shot = sourcePlan.shots.find(item => item.id === shotId);
+                if (!camera || !controls || !renderer || !scene || !shot) throw Error('视口或镜头未就绪');
+                const aspect = FRAME_VIDEO_SIZES[frameRef.current].width / FRAME_VIDEO_SIZES[frameRef.current].height;
+                const width = 320, height = Math.max(1, Math.round(width / aspect));
+                const results = candidates.map(candidate => {
+                  const sampler = createScriptShotSampler(sourcePlan, { camera, controls, entries: () => objectsRef.current, environment: environmentRef.current, baselines: motionBaselineRef.current, isCurrent: () => sceneEpochRef.current === epoch });
+                  try {
+                    return probePixelVisibility(shot, candidate, objectsRef.current, seconds => { sampler.sampleAt(seconds); }, { renderer, scene }, { width, height });
+                  } finally { sampler.stop(); }
+                });
+                setStatus('已完成候选像素级可见率采样：像素遮挡按离屏渲染+深度蒙版统计，仍需人工目视复核。');
+                assertCurrent();
+                return results;
               }} capture={() => {
                 if (executionUnavailableRef.current || !cameraRef.current) throw Error('场景忙碌或视口未就绪');
                 return { revision: fingerprintRef.current().full(), entries: objectsRef.current, aspect: FRAME_VIDEO_SIZES[frameRef.current].width / FRAME_VIDEO_SIZES[frameRef.current].height };
@@ -5316,6 +5461,11 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 setScriptShots(next); setStatus('已确认采用候选机位；保留镜序、动作与对白。视锥入画不代表无遮挡，请重新观察审阅。');
               }} />
               <PrevisRevisionPanel report={observationReport} plan={scriptShots} disabled={Boolean(busy) || !!shotPlayback}
+                requestSuggestions={report => {
+                  const epoch = sceneEpochRef.current, planRef = scriptShots, eventsKey = JSON.stringify(sessionEvents(sceneRef.current));
+                  return requestRevisionSuggestions(report, { isCurrent: () => sceneEpochRef.current === epoch && designShotPlanRef.current === planRef
+                    && JSON.stringify(sessionEvents(sceneRef.current)) === eventsKey });
+                }}
                 onApply={proposal => {
                   if (!scriptShots) throw Error('请先载入镜头表');
                   const next = applyRevisionProposal(scriptShots, proposal);
@@ -5323,9 +5473,24 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                   setStatus(`已应用修订提案 ${proposal.id}：仅改该镜机位目标；请重新观察并重新确认，仍未视觉批准`);
                 }} />
               {scriptShots && <PrevisSeekPanel plan={scriptShots} disabled={Boolean(busy) || (!!shotPlayback && !shotPlayback.holding)} holding={!!shotPlayback?.holding} onSeek={seconds => { void playScriptShots(scriptShots, seconds); }} onStop={stopAnimation} />}
+          </details>
+          <section aria-label="小说预演与整套布景" className="mt-2 border-t border-white/10 pt-2">
+            <h3 className="mb-2 text-xs text-white/70">小说预演与整套布景</h3>
               <SetTemplatePanel playbackTimeline={shotTimeline} disabled={Boolean(busy) || !!shotPlayback} capturePerformanceContext={() => captureScriptPerformanceContext(objectsRef.current)} captureExecutionContext={async () => {
                 const { captureStudioExecutionContext } = await import('./studioExecutionContext');
                 return captureStudioExecutionContext(objectsRef.current);
+              }} onSelectExecutionObject={async (id, revision, isCurrent) => {
+                const unavailable = () => executionUnavailableRef.current || !!animationRef.current || !!scrubRef.current || !!cancelMoveRef.current || !!cancelCameraPreviewRef.current;
+                if (unavailable()) throw Error('请先停止播放并等待场景操作完成，再选择资源对象');
+                const epoch = sceneEpochRef.current, baseline = fingerprintRef.current().full();
+                const { captureStudioExecutionContext } = await import('./studioExecutionContext');
+                const latest = await captureStudioExecutionContext(objectsRef.current);
+                if (!isCurrent()) return;
+                if (unavailable() || sceneEpochRef.current !== epoch || fingerprintRef.current().full() !== baseline || latest.revision !== revision) throw Error('场景或资源已变化，请重新检查当前3D执行资源');
+                const entry = objectsRef.current.find(item => item.id === id);
+                if (!entry || entry.locked || !entry.object.visible || entry.splat) throw Error('对象已不可编辑，请重新检查当前3D执行资源');
+                selectObject(entry.id);
+                setStatus(`已选中「${entry.name}」；可使用现有骨骼动作面板检查资源，未挂载动作、未修改场景`);
               }} onApplyExecution={async (plan, reviewed, isCurrent, requirements) => {
                 if (executionUnavailableRef.current) throw Error('场景忙碌或正在播放，不能应用');
                 const scene = sceneRef.current; const epoch = sceneEpochRef.current;
@@ -5415,8 +5580,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                   id: entry.id, name: entry.name, visible: entry.object.visible, locked: !!entry.locked,
                   animations: entry.object.animations.map((clip, index) => ({ index, name: clip.name, duration: clip.duration })),
                 }))} />
-            </>}
-          </details>
+          </section>
         </div>
       </div>
 
@@ -5999,7 +6163,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                       : catalogBinding
                         ? catalogBinding.bindable
                           ? `可绑定：${catalogBinding.bones.length} 根同名骨骼全部存在`
-                          : `不可绑定：缺少 ${catalogBinding.missing.length} 根骨骼（${catalogBinding.missing.join("、")}）`
+                          : `不可绑定：缺少 ${catalogBinding.missing.length} 根骨骼（${catalogBinding.missing.join("、")}）；同名节点歧义 ${catalogBinding.ambiguous.length} 项（${catalogBinding.ambiguous.join("、")}）`
                         : "选一个目录片段"}
                 </p>
                 <p className="px-1 text-[10px] leading-4 text-white/30">

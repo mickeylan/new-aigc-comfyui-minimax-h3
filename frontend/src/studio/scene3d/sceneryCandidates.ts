@@ -2,7 +2,7 @@
 // executable SceneRequirements review. Only raw source text enters this module.
 export const SCENERY_SOURCE_LIMIT = 65536; // UTF-16 code units; reject, never truncate.
 export const SCENERY_MENTION_LIMIT = 256;
-const places = ['军营', '营地', '水潭', '瀑布', '竹林', '树林', '森林', '河流', '河岸', '湖泊', '湖岸', '山谷', '山洞', '山坡', '山崖', '悬崖', '古镇', '村庄', '街道', '庭院', '客栈', '寺庙', '码头', '小路', '石路', '道路', '河', '湖'];
+const places = ['军营', '营地', '水潭', '瀑布', '桃花林', '桃林', '竹林', '树林', '森林', '河流', '河岸', '湖泊', '湖岸', '山谷', '山洞', '山坡', '山崖', '悬崖', '古镇', '村庄', '街道', '庭院', '客栈', '寺庙', '码头', '小路', '石路', '道路', '河', '湖'];
 const objects = ['黑石', '岩石', '巨石', '石头', '石桥', '木桥', '桥', '木屋', '房屋', '帐篷', '围墙', '城墙', '石阶', '台阶', '竹子', '竹', '树木', '树', '木门', '门', '窗户', '桌子', '椅子', '木箱', '栅栏', '水井', '路灯'];
 export const SCENERY_VOCABULARY: readonly string[] = Object.freeze([...places, ...objects].sort((a, b) => b.length - a.length));
 const placeSet = new Set(places);

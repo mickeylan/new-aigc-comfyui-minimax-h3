@@ -38,6 +38,30 @@ it('preserves existing shot order, IDs and exact durations rather than re-splitt
   result.plan.objects[0].position[0] = 99; expect(f.plan.objects[0].position[0]).toBe(1);
 });
 
+it('blocks Shuhan-style state changes even when performance and action timeline are empty', async () => {
+  const f = await fixture(); const shots = structuredClone(f.source.shots);
+  shots[1] = { ...shots[1], description: '上官若琳在桃花林中收势转身。', performance: '', action_timeline: null,
+    start_state: '上官若琳练功收势，姿态舒展', end_state: '上官若琳转身完毕，面向镜头，表情淡然' };
+  const source = await snapshotDirectorSource(1, f.source.scene, shots);
+  const before = JSON.stringify({ source, plan: f.plan });
+  const result = await prepareStudioExecution(f.plan, source, 'server-hash', f.context);
+  expect(result.shotPlan).toBeNull(); expect(result.blockers.join()).toContain('镜8：首尾状态变化未绑定执行动作');
+  expect(result.source.shots[1]).toEqual(shots[1]); expect(JSON.stringify({ source, plan: f.plan })).toBe(before);
+});
+it.each([['站定', '站定'], [' 站定 ', '站定'], ['', '']])('does not invent action requirements for equal static states %s / %s', async (start_state, end_state) => {
+  const f = await fixture(); const shots = structuredClone(f.source.shots); Object.assign(shots[1], { start_state, end_state });
+  const source = await snapshotDirectorSource(1, f.source.scene, shots);
+  const result = await prepareStudioExecution(f.plan, source, 'server-hash', f.context);
+  expect(result.blockers).toEqual([]); expect(result.shotPlan).not.toBeNull();
+});
+it('accepts literal state evidence but blocks a one-sided unexecuted state', async () => {
+  const f = await fixture(); const shots = structuredClone(f.source.shots);
+  Object.assign(shots[1], { start_state: '', end_state: '转身完毕' }); f.plan.shots[1].evidence = ['转身完毕'];
+  const source = await snapshotDirectorSource(1, f.source.scene, shots);
+  const result = await prepareStudioExecution(f.plan, source, 'server-hash', f.context);
+  expect(result.shotPlan).toBeNull(); expect(result.blockers.join()).toContain('首尾状态变化');
+});
+
 it('rejects stale hashes, resource revisions and source mutated after review', async () => {
   const f = await fixture(); f.plan.source_hash = 'old'; await expect(f.run()).rejects.toThrow('修订');
   f.plan.source_hash = 'server-hash'; f.context.revision = 'changed'; await expect(f.run()).rejects.toThrow('修订');
@@ -135,6 +159,31 @@ it('does not substitute partial action coverage or missing moving camera with a 
   const r = await f.run(); expect(r.shotPlan).toBeNull(); expect(r.blockers.join()).toContain('未完整绑定');
   const g = await tracksFixture(); delete g.plan.shots[0].execution!.camera;
   const q = await g.run(); expect(q.shotPlan).toBeNull(); expect(q.blockers.join()).toContain('原运镜');
+});
+
+it.each([
+  { subject: '画外乙', motionDuration: 2 },
+  { subject: '甲，画外乙', motionDuration: 2 },
+  { subject: '', motionDuration: 2 },
+  { subject: '甲', motionDuration: 1.5 },
+])('blocks legacy motion that cannot execute the exact source interval and sole subject: %j', async step => {
+  const f = await fixture(); const shots = structuredClone(f.source.shots);
+  shots[0] = { ...shots[0], duration: 2, action_timeline: [{ start: 0, end: 2, subject: step.subject, action: '行走', state: '', camera: '' }] };
+  f.plan.shots[0].duration = 2; f.plan.shots[0].motion!.duration = step.motionDuration;
+  const source = await snapshotDirectorSource(1, f.source.scene, shots);
+  const before = JSON.stringify({ source, plan: f.plan });
+  const result = await prepareStudioExecution(f.plan, source, 'server-hash', f.context);
+  expect(result.shotPlan).toBeNull();
+  expect(result.blockers.join()).toContain('单段动作时间轴未精确绑定');
+  expect(JSON.stringify({ source, plan: f.plan })).toBe(before);
+});
+it('retains exact single-subject zero-start legacy motion without inventing a new timeline', async () => {
+  const f = await fixture(); const shots = structuredClone(f.source.shots);
+  shots[0] = { ...shots[0], duration: 2, action_timeline: [{ start: 0, end: 2, subject: '甲', action: '行走', state: '', camera: '' }] };
+  f.plan.shots[0].duration = 2;
+  const source = await snapshotDirectorSource(1, f.source.scene, shots);
+  const result = await prepareStudioExecution(f.plan, source, 'server-hash', f.context);
+  expect(result.blockers).toEqual([]); expect(result.shotPlan!.shots[0].motion!.duration).toBe(2);
 });
 
 it('does not silently discard unsupported world height or normalize motion duration precision', async () => {

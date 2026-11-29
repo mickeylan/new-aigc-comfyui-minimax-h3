@@ -83,7 +83,7 @@ export async function prepareStudioExecution(
   const shots: ScriptShotPlan['shots'] = plan.shots.map((shot, index) => {
     const original = source.shots[index]!;
     if (shot.shot_id !== original.id || shot.duration !== original.duration) throw Error('执行草稿镜头ID、顺序或时长变化');
-    const evidence = [source.scene.content, original.description, original.performance, original.blocking, original.camera_movement, original.focus_subject].filter(item => typeof item === 'string').join('\n');
+    const evidence = [source.scene.content, original.description, original.performance, original.blocking, original.camera_movement, original.focus_subject, original.start_state, original.end_state].filter(item => typeof item === 'string').join('\n');
     if (shot.evidence.some(quote => !evidence.includes(quote))) throw Error('执行依据不在原文或导演字段中');
     blockers.push(...shot.blockers.map(note => `镜${original.id}：${note}`));
     const execution = shot.execution === undefined ? undefined : validateShotExecution(shot.execution, shot.duration);
@@ -114,6 +114,11 @@ export async function prepareStudioExecution(
       }
       if (timeline.some((step, i) => names((step as Record<string, unknown>).subject).some(name => !covered.has(`${i}:${name}`)))) blockers.push(`镜${original.id}：动作时间轴未完整绑定`);
     }
+    // Legacy director rows may leave performance empty while expressing action in
+    // start/end state. Do not silently publish a static replacement for that change.
+    const startState = typeof original.start_state === 'string' ? original.start_state.trim() : '';
+    const endState = typeof original.end_state === 'string' ? original.end_state.trim() : '';
+    if (startState !== endState && !shot.motion && !execution?.actors?.length) blockers.push(`镜${original.id}：首尾状态变化未绑定执行动作，不得用静止画面替代`);
     let motion: ScriptShotPlan['shots'][number]['motion'] = null;
     if (shot.motion) {
       const m = shot.motion; const object = objects.get(m.object_id);
@@ -121,6 +126,16 @@ export async function prepareStudioExecution(
       const clip = asset?.clips.find(item => item.id === m.clip_id);
       if (!object || !clip || m.duration > shot.duration || m.start[1] !== m.end[1] || Math.hypot(m.end[0] - m.start[0], m.end[2] - m.start[2]) < 0.001) throw Error('走位或所属动作资源无效');
       if (!boundObjects.has(m.object_id)) blockers.push(`镜${original.id}：表演对象未绑定可见角色`);
+      if (timeline.length === 1) {
+        // Legacy motion starts at local zero and drives exactly one bound actor.
+        // It cannot substitute another subject, a group, or a shorter interval.
+        const step = timeline[0] as Record<string, unknown>;
+        const subjects = names(step.subject);
+        const binding = plan.bindings.find(item => item.object_id === m.object_id);
+        if (step.start !== 0 || step.end !== m.duration || subjects.length !== 1 || subjects[0] !== binding?.character) {
+          blockers.push(`镜${original.id}：单段动作时间轴未精确绑定主体与区间，请使用逐角色执行段`);
+        }
+      }
       // Runtime retains baseline Y without terrain, and ignores supplied world Y.
       if (m.start[1] !== object.position[1]) blockers.push(`镜${original.id}：走位高度不能由现有XZ采样器执行`);
       const indexText = m.clip_id.split(':')[0]!; const clipIndex = Number(indexText);

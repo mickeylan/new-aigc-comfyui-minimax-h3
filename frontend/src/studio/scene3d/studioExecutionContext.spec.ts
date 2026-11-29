@@ -1,9 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { AnimationClip, Object3D } from 'three';
+import { AnimationClip, Object3D, VectorKeyframeTrack, InterpolateDiscrete, AdditiveAnimationBlendMode } from 'three';
 import { captureStudioExecutionContext } from './studioExecutionContext';
 import { catalogAssets } from './toonflow/assetCatalog';
 
 describe('actual editor execution directory', () => {
+  it.each(['value', 'time', 'binding', 'interpolation', 'blend'])('invalidates same-identity clips after an in-place %s edit without exposing tracks', async kind => {
+    const object = new Object3D();
+    const track = new VectorKeyframeTrack('hips.position', [0, 1, 2], [0, 0, 0, 0, 1, 0, 0, 0, 0]);
+    const clip = new AnimationClip('authored', 2, [track]); object.animations = [clip];
+    const entries = [{ id: 'a', name: 'a', object }];
+    const before = await captureStudioExecutionContext(entries);
+    const stable = await captureStudioExecutionContext(entries); expect(stable.revision).toBe(before.revision);
+    if (kind === 'value') track.values[4] = 2;
+    if (kind === 'time') track.times[1] = .5;
+    if (kind === 'binding') track.name = 'chest.position';
+    if (kind === 'interpolation') track.setInterpolation(InterpolateDiscrete);
+    if (kind === 'blend') clip.blendMode = AdditiveAnimationBlendMode;
+    const pending = captureStudioExecutionContext(entries);
+    const changed = await pending;
+    expect(changed.revision).not.toBe(before.revision);
+    expect(changed.assets).toEqual(before.assets); expect(changed.objects).toEqual(before.objects);
+    expect(JSON.stringify(changed)).not.toContain('tracks');
+    expect(object.animations[0]).toBe(clip);
+  });
+  it('freezes clip contents before the first await rather than hashing later edits', async () => {
+    const object = new Object3D(); const track = new VectorKeyframeTrack('hips.position', [0, 2], [0, 0, 0, 0, 1, 0]);
+    object.animations = [new AnimationClip('authored', 2, [track])];
+    const entries = [{ id: 'a', name: 'a', object }]; const before = await captureStudioExecutionContext(entries);
+    const pending = captureStudioExecutionContext(entries); track.values[4] = 9;
+    expect((await pending).revision).toBe(before.revision);
+    expect((await captureStudioExecutionContext(entries)).revision).not.toBe(before.revision);
+  });
   it('includes the complete real catalog without silently truncating to a keyword template', async () => {
     const context = await captureStudioExecutionContext([]);
     expect(context.assets.map(asset => asset.id)).toEqual(catalogAssets.map(asset => `catalog:${asset.id}`));

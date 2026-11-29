@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import ExecutionDraftReview from './ExecutionDraftReview';
 import { projectChoices, scenePromptChoices, type ProjectChoice } from './motion-prompt';
 import { snapshotDirectorSource, type DirectorSourceSnapshot } from './directorSource';
 import type { StudioExecutionContext } from './studioExecutionContext';
@@ -21,7 +22,8 @@ function findScene(project: any, id: number) {
 
 /** Read/plan first; editor application is a separate, explicitly confirmed transaction. */
 export type ApplyDirectorExecution = (plan: unknown, source: DirectorSourceSnapshot, isCurrent: () => boolean, requirements?: SceneRequirements) => Promise<void>;
-export default function DirectorSourcePanel({ disabled, captureExecutionContext, onApplyExecution }: { disabled: boolean; captureExecutionContext?: () => Promise<StudioExecutionContext>; onApplyExecution?: ApplyDirectorExecution }) {
+export type SelectExecutionObject = (id: string, revision: string, isCurrent: () => boolean) => Promise<void>;
+export default function DirectorSourcePanel({ disabled, captureExecutionContext, onApplyExecution, onSelectExecutionObject }: { disabled: boolean; captureExecutionContext?: () => Promise<StudioExecutionContext>; onApplyExecution?: ApplyDirectorExecution; onSelectExecutionObject?: SelectExecutionObject }) {
   const [projects, setProjects] = useState<ProjectChoice[]>([]);
   const [scenes, setScenes] = useState<SceneChoice[]>([]);
   const [project, setProject] = useState('');
@@ -29,12 +31,18 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
   const [snapshot, setSnapshot] = useState<DirectorSourceSnapshot | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
+  const [planning, setPlanning] = useState(false);
   const [execution, setExecution] = useState<any>(null);
+  const [planEdit, setPlanEdit] = useState<string | null>(null);
+  const [previousPlan, setPreviousPlan] = useState<unknown>(null);
+  const [preflightReport, setPreflightReport] = useState('');
   const [acknowledged, setAcknowledged] = useState(false);
   const [executionApplied, setExecutionApplied] = useState(false);
   const [requirementsJSON, setRequirementsJSON] = useState('');
+  useEffect(() => { setPreflightReport(''); }, [execution, planEdit, snapshot, disabled, requirementsJSON, executionApplied]);
   const candidates = useMemo(() => snapshot ? extractSceneryCandidates(snapshot.scene.content) : null, [snapshot]);
   const [sourceHighlight, setSourceHighlight] = useState<SourceSpan | null>(null);
+  const [resourceCheck, setResourceCheck] = useState<{ revision: string; assets: number; objects: number; clips: number; withoutClips: number; rows: { id: string; name: string; assetId: string; clips: StudioExecutionContext['assets'][number]['clips'] }[] } | null>(null);
   const sourceView = useRef<HTMLPreElement | null>(null);
   const locateSource = (evidence: SourceSpan) => setSourceHighlight({ ...evidence });
   useEffect(() => {
@@ -55,7 +63,7 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
   }, [requirementsJSON, snapshot]);
   const loading = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const invalidate = () => { generation.current++; loading.current?.abort(); setSnapshot(null); setSourceHighlight(null); setExecution(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON(''); setError(''); setPending(false); };
+  const invalidate = () => { generation.current++; loading.current?.abort(); setSnapshot(null); setSourceHighlight(null); setResourceCheck(null); setExecution(null); setPlanEdit(null); setPreviousPlan(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON(''); setError(''); setPending(false); setPlanning(false); };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -82,7 +90,9 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
     try {
       const base = `/api/projects/${project}`;
       const before = findScene(await readJSON(base, controller.signal), Number(scene));
-      const shots = await readJSON(`${base}/scenes/${scene}/shots`, controller.signal);
+      const shotResponse = await readJSON(`${base}/scenes/${scene}/shots`, controller.signal);
+      // Production returns {shots, dialogue_snapshot, usage}; keep legacy arrays compatible.
+      const shots = Array.isArray(shotResponse) ? shotResponse : shotResponse?.shots;
       const after = findScene(await readJSON(base, controller.signal), Number(scene));
       // The API has no transactional snapshot endpoint. At least reject observed
       // scene revision changes across reads; this is not an atomic DB guarantee.
@@ -95,19 +105,59 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
     } finally { if (current()) setPending(false); }
   }
 
+  async function inspectResources() {
+    if (!snapshot || !captureExecutionContext || disabled || pending) return;
+    const ticket = ++generation.current;
+    const current = () => generation.current === ticket;
+    setPending(true); setError(''); setResourceCheck(null);
+    try {
+      const context = await captureExecutionContext();
+      if (!current()) return;
+      if (!context || !Array.isArray(context.assets) || !Array.isArray(context.objects) || typeof context.revision !== 'string' || !context.revision) throw Error('资源快照结构无效');
+      const assets = new Map(context.assets.map(asset => [asset.id, asset]));
+      if (assets.size !== context.assets.length) throw Error('资源快照资产ID重复');
+      let clips = 0, withoutClips = 0;
+      const rows: NonNullable<typeof resourceCheck>['rows'] = [];
+      const objectIds = new Set<string>();
+      for (const object of context.objects) {
+        if (typeof object.id !== 'string' || !object.id || objectIds.has(object.id)) throw Error('资源快照对象ID无效或重复');
+        objectIds.add(object.id);
+        const asset = assets.get(object.asset_id);
+        if (!asset || !Array.isArray(asset.clips)) throw Error('对象缺少有效资产或片段清单');
+        if (asset.clips.some(clip => !clip || typeof clip.id !== 'string' || typeof clip.name !== 'string' || !Number.isFinite(clip.duration) || clip.duration <= 0)) throw Error('对象动画片段元数据无效');
+        clips += asset.clips.length; if (!asset.clips.length) withoutClips++;
+        rows.push({ id: object.id, name: object.name, assetId: object.asset_id, clips: asset.clips.map(clip => ({ ...clip })) });
+      }
+      setResourceCheck({ revision: context.revision, assets: context.assets.length, objects: context.objects.length, clips, withoutClips, rows });
+    } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (current()) setPending(false); }
+  }
+
+  async function selectResourceObject(id: string) {
+    if (!resourceCheck || !onSelectExecutionObject || disabled || pending) return;
+    const ticket = ++generation.current;
+    const current = () => generation.current === ticket;
+    setPending(true); setError('');
+    try { await onSelectExecutionObject(id, resourceCheck.revision, current); }
+    catch (cause) { if (current()) { setError(cause instanceof Error ? cause.message : String(cause)); setResourceCheck(null); } }
+    finally { if (current()) setPending(false); }
+  }
+
   async function planExecution() {
     if (!snapshot || !captureExecutionContext || disabled || pending) return;
     const ticket = ++generation.current;
     loading.current?.abort();
     const controller = new AbortController(); loading.current = controller;
     const current = () => !controller.signal.aborted && generation.current === ticket;
-    setPending(true); setError(''); setExecution(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON('');
+    setPending(true); setPlanning(true); setError(''); setExecution(null); setPlanEdit(null); setPreviousPlan(null); setAcknowledged(false); setExecutionApplied(false); setRequirementsJSON('');
     try {
       const base = `/api/projects/${project}/scenes/${scene}/studio-execution`;
       const authoritative = await readJSON(`${base}/source`, controller.signal);
+      if (!current()) return;
       // Use the already reviewed scene with the authoritative shot payload to compare
       // every shot field without treating project-only computed Scene fields as edits.
       const checked = await snapshotDirectorSource(Number(project), snapshot.scene, authoritative.source?.shots);
+      if (!current()) return;
       if (checked.revision !== snapshot.revision || authoritative.source?.scene?.content !== snapshot.scene.content || authoritative.source?.scene?.updated_at !== snapshot.scene.updated_at || authoritative.source?.scene?.director_source_stale !== false) throw Error('导演来源已变化，请重新读取并审阅');
       const context = await captureExecutionContext();
       if (!current()) return;
@@ -123,18 +173,65 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
       if (!value.plan || value.plan.source_hash !== authoritative.source_hash || value.plan.context_revision !== context.revision || value.persisted !== false || value.applied !== false) throw Error('执行草稿缺少一致的来源或未应用状态');
       setExecution(value);
     } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { if (current()) { setPending(false); setPlanning(false); } }
+  }
+
+  function cancelPlanning() {
+    if (!planning) return;
+    generation.current++;
+    loading.current?.abort();
+    setPlanning(false); setPending(false);
+    setError('已取消本地规划等待，迟到结果不会显示或应用；后端已开始的模型调用可能仍在运行，不代表已撤销或退费。');
+  }
+
+  function stagePlanEdit() {
+    if (planEdit === null || disabled || pending || executionApplied || !execution?.plan) return;
+    setAcknowledged(false); setError('');
+    try {
+      if (new TextEncoder().encode(planEdit).byteLength > 2 * 1024 * 1024) throw Error('执行草稿超过2MiB，未暂存');
+      const plan = JSON.parse(planEdit);
+      if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw Error('执行草稿必须是plan对象');
+      if (plan.source_hash !== execution.plan.source_hash || plan.context_revision !== execution.plan.context_revision) throw Error('不能改写来源或资源修订；资源变化后请重新规划');
+      setPreviousPlan(structuredClone(execution.plan));
+      setExecution({ ...execution, plan }); setPlanEdit(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+
+  function undoPlanEdit() {
+    if (previousPlan === null || planEdit !== null || !execution?.plan || disabled || pending || executionApplied) return;
+    setExecution({ ...execution, plan: previousPlan }); setPreviousPlan(null);
+    setAcknowledged(false); setPreflightReport(''); setError('');
+  }
+
+  async function preflightExecution() {
+    if (planEdit !== null || !execution?.plan || !snapshot || !captureExecutionContext || disabled || pending || executionApplied || requirementState.error) return;
+    const ticket = ++generation.current;
+    const current = () => generation.current === ticket;
+    const controller = new AbortController(); loading.current = controller;
+    setPending(true); setError(''); setPreflightReport(''); setAcknowledged(false);
+    try {
+      const { preflightStudioExecution } = await import('./studioExecutionApply');
+      if (!current()) return;
+      await preflightStudioExecution(execution.plan, snapshot, {
+        readSource: () => readJSON(`/api/projects/${snapshot.scene.project_id}/scenes/${snapshot.scene.id}/studio-execution/source`, controller.signal),
+        captureContext: captureExecutionContext,
+        fingerprint: () => '', // Read-only panel has no editor fingerprint; preflight re-reads resource revisions.
+        isCurrent: current,
+      }, requirementState.review);
+      if (current()) setPreflightReport('检查时刻的来源、资源与执行适配预检通过；未应用，未检查实际几何或动作语义，不代表剧情或视觉通过。应用时仍会完整复核。');
+    } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (current()) setPending(false); }
   }
 
   async function applyExecution() {
-    if (!execution?.plan || !snapshot || !onApplyExecution || !acknowledged || disabled || pending || executionApplied || requirementState.error) return;
+    if (planEdit !== null || !execution?.plan || !snapshot || !onApplyExecution || !acknowledged || disabled || pending || executionApplied || requirementState.error) return;
     const ticket = ++generation.current;
     const current = () => generation.current === ticket;
-    setPending(true); setError(''); setAcknowledged(false);
+    setPending(true); setError(''); setPreflightReport(''); setAcknowledged(false);
     try {
       if (requirementState.review) await onApplyExecution(execution.plan, snapshot, current, requirementState.review);
       else await onApplyExecution(execution.plan, snapshot, current);
-      if (current()) setExecutionApplied(true);
+      if (current()) { setExecutionApplied(true); setPreviousPlan(null); }
     } catch (cause) { if (current()) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (current()) setPending(false); }
   }
@@ -190,12 +287,39 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
         <pre className="whitespace-pre-wrap break-all">{JSON.stringify(shot, null, 2)}</pre>
       </details>)}
       <p>{executionApplied ? '已接入布景与镜头表；请播放审阅并保存。' : '布景与角色资产、动作clip和空间机位尚未绑定；这里的动作与机位文字不代表已经可播放。'}执行草稿只通过结构和目录引用校验，不代表剧情、碰撞或视觉验收通过。</p>
+      <button type="button" disabled={disabled || pending || !captureExecutionContext} onClick={() => void inspectResources()}>检查当前3D执行资源（不调用模型）</button>
+      {resourceCheck && <div aria-label="3D执行资源读取快照">
+        <p>资源读取快照：目录资产 {resourceCheck.assets} 项 · 可复用对象 {resourceCheck.objects} 个 · 对象已挂载有效片段 {resourceCheck.clips} 项 · 无片段对象 {resourceCheck.withoutClips} 个</p>
+        {!resourceCheck.objects && <p>当前没有可复用对象；目录有素材不等于角色已经绑定。</p>}
+        {!resourceCheck.clips && <p>当前对象没有可执行动画片段；静态目录资产不能代替骨骼表演，不得据此声称动作已适配。</p>}
+        {!resourceCheck.objects && <p>请先通过现有模型导入或素材放置入口添加对象，再重新检查；仅导入静态模型不会自动获得表演动作。</p>}
+        {!!resourceCheck.rows.length && <details open><summary>逐对象动作资源与缺口</summary>
+          <ul aria-label="逐对象执行资源" className="max-h-80 space-y-2 overflow-auto">{resourceCheck.rows.map(row => <li key={row.id} className="break-all">
+            <p>{row.name || '未命名对象'} · 对象ID：{row.id} · 资产引用：{row.assetId}</p>
+            {onSelectExecutionObject && <button type="button" aria-label={`选中执行对象 ${row.id}`} disabled={disabled || pending} onClick={() => void selectResourceObject(row.id)}>选中此对象（不挂载动作）</button>}
+            {row.clips.length ? <><p>已挂载 {row.clips.length} 个片段；骨骼兼容与剧情语义未在本检查中核验。</p><ul>{row.clips.map((clip, index) => <li key={`${index}:${clip.id}`}>{clip.name || '未命名片段'} · {clip.duration} 秒 · 片段ID：{clip.id}</li>)}</ul></> : <p>动作资源缺口：未挂载片段。可作静态外观审阅，不能据此执行骨骼表演；请使用现有动作挂载入口检查兼容资源后重读。</p>}
+          </li>)}</ul>
+        </details>}
+        <p>只统计实际资源元数据，不按名称确认角色身份或剧情匹配；未修改场景、未调用模型。此为读取快照，场景修改后须重读，规划仍会重新校验资源。</p>
+      </div>}
       <button type="button" disabled={disabled || pending || !captureExecutionContext} onClick={() => void planExecution()}>生成待审3D执行草稿（文本模型）</button>
+      {planning && <div role="status"><p>正在请求待审执行草稿，尚未应用。取消仅终止本地等待，不保证停止后端模型调用。</p><button type="button" onClick={cancelPlanning}>取消本地规划等待</button></div>}
       {!captureExecutionContext && <p>视口尚未提供真实资源快照，不能规划。</p>}
       {execution !== null && <div aria-label="待审3D执行草稿">
         <p role="status">{executionApplied ? '已确认应用到编辑场景 · 未自动播放、保存或导出' : '已生成待审执行草稿 · 未应用到场景 · 尚未绑定播放'}</p>
-        <pre className="whitespace-pre-wrap break-all">{JSON.stringify(execution, null, 2)}</pre>
+        <ExecutionDraftReview plan={execution?.plan} />
+        <details><summary>完整执行草稿 JSON（原始声明）</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(execution, null, 2)}</pre></details>
         {onApplyExecution && !executionApplied && <>
+          {captureExecutionContext && <button type="button" disabled={disabled || pending || planEdit !== null || !!requirementState.error} onClick={() => void preflightExecution()}>预检执行草稿（不应用）</button>}
+          {preflightReport && <p role="status" aria-label="执行草稿预检结果">{preflightReport}</p>}
+          <button type="button" disabled={disabled || pending || planEdit !== null} onClick={() => { setPlanEdit(JSON.stringify(execution.plan, null, 2)); setAcknowledged(false); setError(''); }}>修订执行草稿（本地，不调用模型）</button>
+          {previousPlan !== null && <button type="button" disabled={disabled || pending || planEdit !== null} onClick={undoPlanEdit}>撤销最近一次暂存修订（不应用）</button>}
+          {planEdit !== null && <div aria-label="执行草稿修订区">
+            <p>只编辑plan；来源和资源修订不可改写。暂存不代表结构、动作、机位或剧情通过，最终应用仍须完整校验。</p>
+            <textarea aria-label="人工执行草稿 JSON" value={planEdit} disabled={disabled || pending} rows={16} className="w-full bg-zinc-800 font-mono" onChange={event => { setPlanEdit(event.target.value); setAcknowledged(false); }} />
+            <button type="button" disabled={disabled || pending} onClick={stagePlanEdit}>暂存修订并重新审阅（不应用）</button>
+            <button type="button" disabled={disabled || pending} onClick={() => { setPlanEdit(null); setAcknowledged(false); setError(''); }}>放弃本次修订</button>
+          </div>}
           <details aria-label="人工建景审校入口">
             <summary>人工建景要求（高级 JSON，可选）</summary>
             <p>这不是小说自动抽取。逐项填写物件数量和草稿中的对象ID；fact 使用上方原文的 UTF-16 [start,end) 精确引用，assumption 必须写 reason。near 的 maxMetres、opposite-sides 的 x/z 轴均为人工布景选择，须写 stagingNote；未解决项不得清空冒充完成。</p>
@@ -212,8 +336,8 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
           </details>
           {requirementState.error && <p role="alert" className="whitespace-pre-wrap break-all">{requirementState.error}</p>}
           <p role="status">{requirementState.review ? `已声明 ${requirementState.review.entities.length} 项物件、${requirementState.review.relations.length} 项关系；应用时检查真实几何，不代表全文完整还原` : '未附有效原文建景要求，场景忠实度未核验'}</p>
-          <label><input type="checkbox" aria-label="确认应用导演执行草稿" checked={acknowledged} disabled={disabled || pending} onChange={event => setAcknowledged(event.target.checked)} />已审阅原文依据、导演补充与阻塞；确认追加布景、更新复用对象并替换当前镜头表。存在执行阻塞时不会应用。</label>
-          <button type="button" disabled={disabled || pending || !acknowledged || !!requirementState.error} onClick={() => void applyExecution()}>确认应用到3D编辑场景</button>
+          <label><input type="checkbox" aria-label="确认应用导演执行草稿" checked={acknowledged} disabled={disabled || pending || planEdit !== null} onChange={event => setAcknowledged(event.target.checked)} />已审阅原文依据、导演补充与阻塞；确认追加布景、更新复用对象并替换当前镜头表。存在执行阻塞时不会应用。</label>
+          <button type="button" disabled={disabled || pending || planEdit !== null || !acknowledged || !!requirementState.error} onClick={() => void applyExecution()}>确认应用到3D编辑场景</button>
         </>}
       </div>}
     </div>}
