@@ -97,7 +97,7 @@ function ShotMotionEditor({ shot, targets, disabled, pending, onSet, onClear }: 
   </div>;
 }
 
-export default function SetTemplatePanel({ disabled, onApply, onCaptureCamera, onPreviewShot, onApplyShots, appliedPlan, onPlayShots, onStopShots, shotPlayback, playbackTimeline, onExportShotPack, listMotionTargets, captureExecutionContext, onApplyExecution, capturePerformanceContext, onSelectExecutionObject }: {
+export default function SetTemplatePanel({ disabled, onApply, onCaptureCamera, onPreviewShot, onApplyShots, appliedPlan, onPlayShots, onStopShots, shotPlayback, playbackTimeline, onExportShotPack, listMotionTargets, captureExecutionContext, onApplyExecution, capturePerformanceContext, onSelectExecutionObject, directorSourceRequest }: {
   disabled: boolean;
   onApply: (draft: SetDraft, entries: Entries, x: number, z: number) => void;
   /** 记录当前视口机位；场景没接视口时保持 undefined，界面不会假装能记机位。 */
@@ -124,10 +124,13 @@ export default function SetTemplatePanel({ disabled, onApply, onCaptureCamera, o
   capturePerformanceContext?: () => ScriptPerformanceContext;
   onApplyExecution?: import('./DirectorSourcePanel').ApplyDirectorExecution;
   onSelectExecutionObject?: import('./DirectorSourcePanel').SelectExecutionObject;
+  /** AI建景后的「下一步」：展开导演来源并预选该场次；读取仍需人工点击。nonce 让同一场次可重复展开。 */
+  directorSourceRequest?: { projectId: number; sceneId: number; nonce: number } | null;
 }) {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [templateId, setTemplateId] = useState('ancientStreet');
   const [showDirectorSource, setShowDirectorSource] = useState(false);
+  useEffect(() => { if (directorSourceRequest) setShowDirectorSource(true); }, [directorSourceRequest?.nonce]);
   const [draft, setDraft] = useState<SetDraft | null>(null);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
@@ -460,7 +463,7 @@ export default function SetTemplatePanel({ disabled, onApply, onCaptureCamera, o
   return <section aria-label="整套布景" className="space-y-2 border-t border-zinc-700 p-2 text-xs">
     <PrevisPlaybackTimeline plan={appliedPlan} playback={playbackTimeline} />
     <button type="button" aria-expanded={showDirectorSource} onClick={() => setShowDirectorSource(value => !value)}>{showDirectorSource ? '收起已有导演来源' : '从已有小说项目读取导演结果'}</button>
-    {showDirectorSource && <Suspense fallback={<p role="status">正在加载导演来源入口…</p>}><DirectorSourcePanel disabled={disabled || pending} captureExecutionContext={captureExecutionContext} onApplyExecution={onApplyExecution} onSelectExecutionObject={onSelectExecutionObject} /></Suspense>}
+    {showDirectorSource && <Suspense fallback={<p role="status">正在加载导演来源入口…</p>}><DirectorSourcePanel disabled={disabled || pending} captureExecutionContext={captureExecutionContext} onApplyExecution={onApplyExecution} onSelectExecutionObject={onSelectExecutionObject} initialSource={directorSourceRequest ?? undefined} /></Suspense>}
     <h3>整套布景 · {engine?.listSetTemplates().length ?? '加载中'} 套</h3>
     <p className="text-zinc-400">先生成草稿，确认后追加到当前场景，不替换已有对象。当前仅应用静态布景；模板时间、天气、群演动线尚未接入。</p>
     <select aria-label="布景模板" value={templateId} disabled={!engine || disabled || pending} onChange={event => { setTemplateId(event.target.value); setDraft(null); }} className="w-full bg-zinc-800 p-2">

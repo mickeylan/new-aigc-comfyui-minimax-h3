@@ -23,6 +23,14 @@ async function choose(label: string, value: string) {
 async function read() { await act(async () => host!.querySelector('button')!.click()); await flush(); }
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 
+it('AI建景下一步只预选来源场次，读取导演结果仍需人工点击', async () => {
+  const fetcher = vi.fn(async (url: any) => url === '/api/projects' ? response([{ id: 1, title: '项目' }]) : response({ scenes: [sourceScene] }));
+  await mount(fetcher, { initialSource: { projectId: 1, sceneId: 2 } });
+  await vi.waitFor(() => expect((host!.querySelector('[aria-label="导演来源场次"]') as HTMLSelectElement).value).toBe('2'));
+  expect((host!.querySelector('[aria-label="导演来源项目"]') as HTMLSelectElement).value).toBe('1');
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes('/studio-execution/'))).toBe(false);
+});
+
 it.each(['none', 'description', 'dialogue_fragments', 'continues_to_next'])('checks the full reviewed dialogue projection before planning: %s', async changed => {
   const reviewedShot = { ...sourceShot, description: '若琳转身', continues_from_previous: false, continues_to_next: true,
     dialogue_fragments: [{ dialogue_id: 3, group_key: 'speech:3', start_rune: 0, end_rune: 2, text: '姐姐', character: '若彤', speech_type: 'dialogue', speaker_label: '若彤' }] };

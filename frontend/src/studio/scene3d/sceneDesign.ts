@@ -11,15 +11,62 @@ const number = (min: number, max: number) => z.number().finite().min(min).max(ma
 const vector = (min: number, max: number) => z.tuple([number(min, max), number(min, max), number(min, max)]);
 const objectSchema = z.object({ id, asset_id: id, name: z.string().min(1).max(500), position: vector(-1000, 1000), rotation: vector(-2 * Math.PI, 2 * Math.PI), scale: vector(.001, 1000) }).strict();
 const notes = z.array(text).max(64);
+const sourceFact = z.object({ quote: text, source: z.string().regex(/^(scene|chapter):[1-9]\d*$/) }).strict();
 export const sceneDesignSchema = z.object({
   context_revision: z.string().min(1).max(200), summary: text.max(4000),
   questions: notes.max(4), asset_queries: z.array(text.max(160)).max(4),
   template: z.object({ id, position: vector(-1000, 1000), yaw: number(-2 * Math.PI, 2 * Math.PI) }).strict().nullable(),
-  objects: z.array(objectSchema).max(256), remove_ids: z.array(id).max(256), facts: notes, assumptions: notes, limitations: notes,
+  objects: z.array(objectSchema).max(256), remove_ids: z.array(id).max(256), facts: notes, source_facts: z.array(sourceFact).max(64).optional(), assumptions: notes, limitations: notes,
 }).strict();
 export type SceneDesignPlan = z.infer<typeof sceneDesignSchema>;
 export type SceneDesignMessage = { role: 'user' | 'assistant'; content: string };
 export type SceneDesignSnapshot = { sceneKey: string; context: StudioExecutionContext; editKeys?: Record<string, string> };
+
+/** Story identity only; the backend reads the text itself (GET .../studio-design/story). */
+export type SceneDesignSource = { project_id: number; scene_id?: number; episode_n?: number; location?: string };
+export type SceneDesignStoryScene = { id: number; episode_n: number; order: number; title: string; location: string; props: string; visible_characters: string; characters_confirmed: boolean; content: string; truncated: boolean };
+export type SceneDesignStory = {
+  revision: string; project_id: number; project_title: string; episode_n: number; location: string;
+  primary: SceneDesignStoryScene | null; related: SceneDesignStoryScene[]; episode_summary: string;
+  chapters: { id: number; order: number; title: string; paragraphs: string[] }[]; omitted: string[];
+};
+export type SceneDesignBinding = { source: SceneDesignSource; story: SceneDesignStory };
+export type SceneDesignLocations = { project_id: number; project_title: string; episodes: { episode_n: number; title: string; locations: { name: string; scenes: { id: number; order: number; title: string }[] }[]; unlocated: { id: number; order: number; title: string }[] }[] };
+
+async function getJSON(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { method: 'GET', signal });
+  const data = await response.json();
+  if (!response.ok) throw Error(data?.error || `读取失败 HTTP ${response.status}`);
+  return data;
+}
+export async function readSceneDesignStory(source: SceneDesignSource, signal: AbortSignal): Promise<SceneDesignStory> {
+  const query = new URLSearchParams();
+  if (source.scene_id) query.set('scene_id', String(source.scene_id));
+  else { query.set('episode_n', String(source.episode_n ?? '')); query.set('location', source.location ?? ''); }
+  const data = await getJSON(`/api/projects/${encodeURIComponent(String(source.project_id))}/studio-design/story?${query}`, signal);
+  const story = data?.story;
+  if (data?.persisted !== false || !story || typeof story.revision !== 'string' || story.project_id !== source.project_id || !Array.isArray(story.related) || !Array.isArray(story.chapters) || !Array.isArray(story.omitted)) throw Error('剧情来源响应无效');
+  if (source.scene_id && story.primary?.id !== source.scene_id) throw Error('剧情来源场次不符');
+  return story;
+}
+export async function listSceneDesignLocations(projectId: number, signal: AbortSignal): Promise<SceneDesignLocations> {
+  const data = await getJSON(`/api/projects/${encodeURIComponent(String(projectId))}/studio-design/locations`, signal);
+  if (!Array.isArray(data?.episodes)) throw Error('地点列表响应无效');
+  return data;
+}
+/** Exact text the model received for one source ref; summaries/titles are never quotable. */
+export function storySourceTexts(story: SceneDesignStory, ref: string): string[] {
+  const [kind, raw] = ref.split(':'); const id = Number(raw);
+  if (kind === 'scene') { const scene = [story.primary, ...story.related].find(value => value?.id === id); return scene ? [scene.content] : []; }
+  if (kind === 'chapter') return story.chapters.find(chapter => chapter.id === id)?.paragraphs ?? [];
+  return [];
+}
+export function storySourceLabel(story: SceneDesignStory, ref: string): string {
+  const [kind, raw] = ref.split(':'); const id = Number(raw);
+  if (kind === 'chapter') { const chapter = story.chapters.find(value => value.id === id); return chapter ? `小说第${chapter.order}章${chapter.title ? `《${chapter.title}》` : ''}` : ref; }
+  const scene = [story.primary, ...story.related].find(value => value?.id === id);
+  return scene ? `第${scene.episode_n}集第${scene.order}场${scene.title ? `《${scene.title}》` : ''}` : ref;
+}
 
 /** Local-only edit evidence: never sent to the model. Protect deletion after material/mesh/pose edits too. */
 export function captureSceneDesignEditKeys(entries: readonly ExecutionEntry[]): Record<string, string> {
@@ -68,11 +115,13 @@ export async function searchSceneDesignAssets(queries: string[]): Promise<Studio
   }
   return [...found.values()];
 }
-export function validateSceneDesign(value: unknown, context: StudioExecutionContext, userTexts: readonly string[]): SceneDesignPlan {
+export function validateSceneDesign(value: unknown, context: StudioExecutionContext, userTexts: readonly string[], story?: SceneDesignStory): SceneDesignPlan {
   const plan = sceneDesignSchema.parse(value);
   if (plan.context_revision !== context.revision) throw Error('AI建景草稿修订不匹配');
   if ((plan.questions.length || plan.asset_queries.length) && (plan.template || plan.objects.length || plan.remove_ids.length)) throw Error('补问或检索不能夹带场景改动');
   if (plan.facts.some(fact => !userTexts.some(source => source.includes(fact)))) throw Error('AI建景事实不是用户原话');
+  // Re-check locally against the previewed text; the server check alone is not trusted.
+  if (plan.source_facts?.some(fact => !story || !storySourceTexts(story, fact.source).some(text => text.includes(fact.quote)))) throw Error('AI原文依据不是已读取剧情的逐字摘录');
   const assets = new Set(context.assets.map(asset => asset.id));
   const existing = new Map(context.objects.map(object => [object.id, object]));
   const ids = new Set<string>();
@@ -98,6 +147,7 @@ export async function requestSceneDesign(command: string, history: SceneDesignMe
     if (!response.ok) throw Error(data?.error || `AI建景失败 HTTP ${response.status}`);
     return data;
   },
+  binding?: SceneDesignBinding,
 ): Promise<{ plan: SceneDesignPlan; snapshot: SceneDesignSnapshot }> {
   const context = structuredClone(snapshot.context);
   const templates = await sceneDesignTemplates();
@@ -108,10 +158,11 @@ export async function requestSceneDesign(command: string, history: SceneDesignMe
   for (let step = 0; step < 3; step++) {
     signal.throwIfAborted();
     status(step ? 'AI正在根据素材检索结果设计…' : 'AI正在设计布景…');
-    const reply = await post({ command, history: turns, context, templates });
+    const reply = await post(binding ? { command, history: turns, context, templates, source: binding.source, story_revision: binding.story.revision } : { command, history: turns, context, templates });
     signal.throwIfAborted();
     if (reply.persisted !== false || reply.applied !== false || reply.validation !== 'structure_and_catalog_references_only') throw Error('AI建景响应缺少未应用状态或验证边界');
-    const plan = validateSceneDesign(reply.plan, context, userTexts);
+    if (binding && reply.story?.revision !== binding.story.revision) throw Error('AI建景所读剧情与预览不一致，请重新读取剧情来源');
+    const plan = validateSceneDesign(reply.plan, context, userTexts, binding?.story);
     if (plan.template && !templates.some(template => template.id === plan.template!.id)) throw Error('AI选择的整套景不存在');
     if (!plan.asset_queries.length) return { plan, snapshot: { ...snapshot, context } };
     if (step === 2 || plan.asset_queries.some(query => searched.has(query))) throw Error('AI素材检索未收敛，已停止；请补充需求后重试');

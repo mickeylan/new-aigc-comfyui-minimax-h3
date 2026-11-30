@@ -822,6 +822,8 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   const [focal, setFocal] = useState(focalFromFov(45));
   const [archiveName, setArchiveName] = useState('');
   const [studioContext, setStudioContext] = useState<SceneStudioContext | undefined>(context);
+  const [directorSourceRequest, setDirectorSourceRequest] = useState<{ projectId: number; sceneId: number; nonce: number } | null>(null);
+  const novelPrevisRef = useRef<HTMLElement | null>(null);
   const [archiveProjectId, setArchiveProjectId] = useState(context ? String(context.projectId) : '');
   const [archiveProjects, setArchiveProjects] = useState<ProjectChoice[]>([]);
   useEffect(() => {
@@ -5474,9 +5476,9 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                 }} />
               {scriptShots && <PrevisSeekPanel plan={scriptShots} disabled={Boolean(busy) || (!!shotPlayback && !shotPlayback.holding)} holding={!!shotPlayback?.holding} onSeek={seconds => { void playScriptShots(scriptShots, seconds); }} onStop={stopAnimation} />}
           </details>
-          <section aria-label="小说预演与整套布景" className="mt-2 border-t border-white/10 pt-2">
+          <section aria-label="小说预演与整套布景" ref={novelPrevisRef} className="mt-2 border-t border-white/10 pt-2">
             <h3 className="mb-2 text-xs text-white/70">小说预演与整套布景</h3>
-              <SetTemplatePanel playbackTimeline={shotTimeline} disabled={Boolean(busy) || !!shotPlayback} capturePerformanceContext={() => captureScriptPerformanceContext(objectsRef.current)} captureExecutionContext={async () => {
+              <SetTemplatePanel playbackTimeline={shotTimeline} directorSourceRequest={directorSourceRequest} disabled={Boolean(busy) || !!shotPlayback} capturePerformanceContext={() => captureScriptPerformanceContext(objectsRef.current)} captureExecutionContext={async () => {
                 const { captureStudioExecutionContext } = await import('./studioExecutionContext');
                 return captureStudioExecutionContext(objectsRef.current);
               }} onSelectExecutionObject={async (id, revision, isCurrent) => {
@@ -5584,7 +5586,13 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         </div>
       </div>
 
-      <SceneDesignPanel disabled={Boolean(busy) || !!shotPlayback} sceneKey={String(sceneEpochRef.current)} host={{
+      <SceneDesignPanel disabled={Boolean(busy) || !!shotPlayback} sceneKey={String(sceneEpochRef.current)} source={studioContext} onNextStep={(step, source) => {
+        // Hand-off only: opens the existing reviewed flows; nothing is read or applied automatically.
+        if (step === 'location') { setLocationGenerationOpen(true); return; }
+        setDirectorSourceRequest(value => ({ ...source, nonce: (value?.nonce ?? 0) + 1 }));
+        novelPrevisRef.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+        setStatus(`已展开导演来源并预选场次 #${source.sceneId}；请点「读取已有导演结果」审阅后再应用表演`);
+      }} host={{
         capture: async () => {
           if (!sceneRef.current || executionUnavailableRef.current) throw Error('场景尚未就绪或正在忙碌');
           stopAnimation();

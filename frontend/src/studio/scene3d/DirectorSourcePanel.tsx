@@ -30,7 +30,7 @@ function findScene(project: any, id: number) {
 /** Read/plan first; editor application is a separate, explicitly confirmed transaction. */
 export type ApplyDirectorExecution = (plan: unknown, source: DirectorSourceSnapshot, isCurrent: () => boolean, requirements?: SceneRequirements) => Promise<void>;
 export type SelectExecutionObject = (id: string, revision: string, isCurrent: () => boolean) => Promise<void>;
-export default function DirectorSourcePanel({ disabled, captureExecutionContext, onApplyExecution, onSelectExecutionObject }: { disabled: boolean; captureExecutionContext?: () => Promise<StudioExecutionContext>; onApplyExecution?: ApplyDirectorExecution; onSelectExecutionObject?: SelectExecutionObject }) {
+export default function DirectorSourcePanel({ disabled, captureExecutionContext, onApplyExecution, onSelectExecutionObject, initialSource }: { disabled: boolean; captureExecutionContext?: () => Promise<StudioExecutionContext>; onApplyExecution?: ApplyDirectorExecution; onSelectExecutionObject?: SelectExecutionObject; initialSource?: { projectId: number; sceneId: number } }) {
   const [projects, setProjects] = useState<ProjectChoice[]>([]);
   const [scenes, setScenes] = useState<SceneChoice[]>([]);
   const [project, setProject] = useState('');
@@ -87,10 +87,14 @@ export default function DirectorSourcePanel({ disabled, captureExecutionContext,
   useEffect(() => {
     const controller = new AbortController();
     if (project) readJSON(`/api/projects/${project}`, controller.signal).then(value => {
-      if (!controller.signal.aborted) setScenes(scenePromptChoices(value));
+      if (controller.signal.aborted) return;
+      const choices = scenePromptChoices(value); setScenes(choices);
+      // Preselect only; reading the director source stays an explicit click.
+      if (initialSource && String(initialSource.projectId) === project && choices.some(choice => choice.id === initialSource.sceneId)) setScene(current => current || String(initialSource.sceneId));
     }).catch(cause => { if (!controller.signal.aborted) setError(String(cause.message || cause)); });
     return () => controller.abort();
   }, [project]);
+  useEffect(() => { if (initialSource) { invalidate(); setScene(''); setProject(String(initialSource.projectId)); } }, [initialSource?.projectId, initialSource?.sceneId]);
   useEffect(() => { if (disabled) invalidate(); }, [disabled]);
 
   async function inspect() {

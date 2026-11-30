@@ -55,7 +55,7 @@ func TestStudioSceneDesignReadOnlyAndContext(t *testing.T) {
 		Validation    string           `json:"validation"`
 		PromptVersion int              `json:"prompt_version"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Persisted || reply.Applied || reply.Validation != "structure_and_catalog_references_only" || reply.Plan.Template.ID != "inn" || reply.PromptVersion != 2 {
+	if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Persisted || reply.Applied || reply.Validation != "structure_and_catalog_references_only" || reply.Plan.Template.ID != "inn" || reply.PromptVersion != 3 {
 		t.Fatal("invalid readonly response")
 	}
 	for _, text := range []string{req.Command, "保留韩立", "primitive:person", "真实人物", "actual-editor-revision"} {
@@ -96,7 +96,7 @@ func TestStudioSceneDesignPlanBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := designPlanFixture()
 			tc.change(&p)
-			if validateStudioDesignPlan(p, designRequestFixture()) == nil {
+			if validateStudioDesignPlan(p, designRequestFixture(), nil) == nil {
 				t.Fatal("accepted invalid proposal")
 			}
 		})
@@ -118,7 +118,7 @@ func TestStudioSceneDesignPlanBoundaries(t *testing.T) {
 			case "delete":
 				p.RemoveIDs = []string{"existing"}
 			}
-			if err := validateStudioDesignPlan(p, designRequestFixture()); err != nil {
+			if err := validateStudioDesignPlan(p, designRequestFixture(), nil); err != nil {
 				t.Fatal(err)
 			}
 		})

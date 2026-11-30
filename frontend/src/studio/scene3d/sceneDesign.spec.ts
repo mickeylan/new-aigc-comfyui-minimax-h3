@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Group, Scene, Box3, Mesh, BoxGeometry, MeshStandardMaterial } from 'three';
 import { webcrypto } from 'node:crypto';
-import { captureSceneDesignContext, captureSceneDesignEditKeys, validateSceneDesign, requestSceneDesign, mergeSceneDesignEdits, materializeSceneDesign, commitSceneDesign, searchSceneDesignAssets, type SceneDesignPlan } from './sceneDesign';
+import { captureSceneDesignContext, captureSceneDesignEditKeys, validateSceneDesign, requestSceneDesign, mergeSceneDesignEdits, materializeSceneDesign, commitSceneDesign, searchSceneDesignAssets, readSceneDesignStory, storySourceLabel, type SceneDesignPlan, type SceneDesignStory, type SceneDesignBinding } from './sceneDesign';
 import type { StudioExecutionContext } from './studioExecutionContext';
 import { ObjectHistory } from './kitbashEditor';
 import { disposeObject } from './toonflow/sceneResources';
@@ -54,6 +54,45 @@ describe('AI建景契约', () => {
     expect(found.length).toBeGreaterThan(0); expect(found.length).toBeLessThanOrEqual(12);
     expect(new Set(found.map(a => a.id)).size).toBe(found.length);
     expect(await searchSceneDesignAssets(['绝不存在的虚构素材123'])).toEqual([]);
+  });
+});
+describe('剧情来源绑定', () => {
+  const story = (): SceneDesignStory => ({ revision: 'story-rev', project_id: 7, project_title: '雨夜', episode_n: 1, location: '客栈',
+    primary: { id: 12, episode_n: 1, order: 1, title: '入店', location: '客栈', props: '油灯', visible_characters: '韩立,掌柜', characters_confirmed: true, content: '韩立推开客栈木门，柜台后掌柜抬头。', truncated: false },
+    related: [{ id: 13, episode_n: 1, order: 3, title: '上楼', location: '客栈', props: '', visible_characters: '', characters_confirmed: false, content: '掌柜引他上楼梯。', truncated: false }],
+    episode_summary: '韩立夜宿客栈。', chapters: [{ id: 5, order: 1, title: '第一章', paragraphs: ['客栈门前挂着两盏红灯笼。'] }], omitted: [] });
+  const binding = (): SceneDesignBinding => ({ source: { project_id: 7, scene_id: 12 }, story: story() });
+  const bound = (facts: SceneDesignPlan['source_facts']) => ({ ...plan(), facts: [], source_facts: facts });
+  it('accepts verbatim quotes from read scenes and chapters, rejects summary, title, unread or fabricated text', () => {
+    expect(() => validateSceneDesign(bound([{ quote: '柜台后掌柜抬头', source: 'scene:12' }, { quote: '上楼梯', source: 'scene:13' }, { quote: '两盏红灯笼', source: 'chapter:5' }]), context(), [], story())).not.toThrow();
+    for (const fact of [{ quote: '掌柜穿红衣', source: 'scene:12' }, { quote: '韩立夜宿', source: 'scene:12' }, { quote: '入店', source: 'scene:12' }, { quote: '柜台', source: 'scene:99' }, { quote: '柜台', source: 'episode:1' }, { quote: '柜台后掌柜抬头', source: 'scene:13' }]) {
+      expect(() => validateSceneDesign(bound([fact]), context(), [], story())).toThrow();
+    }
+    expect(() => validateSceneDesign(bound([{ quote: '柜台', source: 'scene:12' }]), context(), [])).toThrow('原文依据');
+    expect(storySourceLabel(story(), 'scene:13')).toBe('第1集第3场《上楼》'); expect(storySourceLabel(story(), 'chapter:5')).toBe('小说第1章《第一章》');
+  });
+  it('sends identities and reviewed revision only, never story text, and rejects a different server revision', async () => {
+    const post = vi.fn().mockResolvedValue({ ...reply(bound([{ quote: '柜台后掌柜抬头', source: 'scene:12' }])), story: { revision: 'story-rev' } });
+    const result = await requestSceneDesign('根据本场生成场景', [], { sceneKey: '1', context: context() }, new AbortController().signal, vi.fn(), post, binding());
+    const body = post.mock.calls[0][0];
+    expect(body.source).toEqual({ project_id: 7, scene_id: 12 }); expect(body.story_revision).toBe('story-rev');
+    expect(JSON.stringify(body)).not.toContain('柜台后掌柜抬头');
+    expect(result.plan.source_facts).toHaveLength(1);
+    const stale = vi.fn().mockResolvedValue({ ...reply(plan()), story: { revision: 'other' } });
+    await expect(requestSceneDesign('x', [], { sceneKey: '1', context: context() }, new AbortController().signal, vi.fn(), stale, binding())).rejects.toThrow('与预览不一致');
+    const unbound = vi.fn().mockResolvedValue(reply(plan()));
+    await requestSceneDesign('两人交谈', [], { sceneKey: '1', context: context() }, new AbortController().signal, vi.fn(), unbound);
+    expect('source' in unbound.mock.calls[0][0]).toBe(false);
+  });
+  it('story reader validates response identity', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ persisted: false, story: { ...story(), primary: { ...story().primary, id: 99 } } }) });
+    vi.stubGlobal('fetch', fetcher);
+    await expect(readSceneDesignStory({ project_id: 7, scene_id: 12 }, new AbortController().signal)).rejects.toThrow('场次不符');
+    expect(fetcher.mock.calls[0][0]).toBe('/api/projects/7/studio-design/story?scene_id=12');
+    fetcher.mockResolvedValue({ ok: true, json: async () => ({ persisted: false, story: story() }) });
+    await readSceneDesignStory({ project_id: 7, episode_n: 1, location: '客栈' }, new AbortController().signal);
+    expect(fetcher.mock.calls[1][0]).toBe(`/api/projects/7/studio-design/story?episode_n=1&location=${encodeURIComponent('客栈')}`);
+    vi.unstubAllGlobals();
   });
 });
 describe('用户编辑优先的三方合并', () => {
