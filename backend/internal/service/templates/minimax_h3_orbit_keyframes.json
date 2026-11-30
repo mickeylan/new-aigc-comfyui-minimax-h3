@@ -1,0 +1,193 @@
+{
+  "name": "MiniMax H3 环绕多角度关键帧",
+  "code": "minimax_h3_orbit_keyframes",
+  "description": "以同一张分镜图作为首帧和尾帧，叠加 360° 环绕 LoRA，输出 73 张逐帧图片，供用户人工挑选满意的角度作为分镜图候选。时间冻结，只有机位水平环绕。",
+  "inputs": [
+    {
+      "key": "prompt",
+      "type": "prompt",
+      "label": "提示词",
+      "required": false,
+      "help": "环绕 LoRA 模型卡要求原样使用的提示词，不加入外观描述"
+    },
+    {
+      "key": "source_image",
+      "type": "image",
+      "label": "分镜图",
+      "required": true
+    },
+    {
+      "key": "width",
+      "type": "int",
+      "label": "宽度",
+      "default": 768,
+      "min": 256,
+      "max": 1280,
+      "step": 32
+    },
+    {
+      "key": "height",
+      "type": "int",
+      "label": "高度",
+      "default": 768,
+      "min": 256,
+      "max": 1280,
+      "step": 32
+    },
+    {
+      "key": "length",
+      "type": "int",
+      "label": "帧数",
+      "default": 73,
+      "min": 73,
+      "max": 73
+    },
+    {
+      "key": "steps",
+      "type": "int",
+      "label": "采样步数",
+      "default": 28,
+      "min": 1,
+      "max": 100
+    },
+    {
+      "key": "seed",
+      "type": "int",
+      "label": "随机种子(-1随机)",
+      "default": -1,
+      "min": -1
+    },
+    {
+      "key": "lora_name",
+      "type": "string",
+      "label": "lora_name",
+      "default": "minimax-h3\\minimax_h3_flf2v_lora_v1.safetensors"
+    },
+    {
+      "key": "lora_strength",
+      "type": "float",
+      "label": "lora_strength",
+      "default": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.05
+    }
+  ],
+  "workflow": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax-h3\\minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "lora_name": "{{lora_name}}",
+        "strength_model": "{{lora_strength}}"
+      },
+      "_meta": {
+        "title": "360° 环绕 LoRA"
+      }
+    },
+    "4": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "minimax-h3\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax"
+      }
+    },
+    "5": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3\\minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    "6": {
+      "class_type": "MiniMaxH3ImageToVideo",
+      "inputs": {
+        "clip": [
+          "4",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "prompt": "{{prompt}}",
+        "width": "{{width}}",
+        "height": "{{height}}",
+        "length": "{{length}}",
+        "first_frame": [
+          "100",
+          0
+        ],
+        "last_frame": [
+          "100",
+          0
+        ]
+      }
+    },
+    "7": {
+      "class_type": "KSampler",
+      "inputs": {
+        "model": [
+          "2",
+          0
+        ],
+        "seed": "{{seed}}",
+        "steps": "{{steps}}",
+        "cfg": 1,
+        "sampler_name": "res_multistep",
+        "scheduler": "simple",
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "6",
+          0
+        ],
+        "latent_image": [
+          "6",
+          1
+        ],
+        "denoise": 1
+      }
+    },
+    "8": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "7",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ]
+      }
+    },
+    "9": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "8",
+          0
+        ],
+        "filename_prefix": "orbit/{{task_id}}"
+      }
+    },
+    "100": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{img:source_image}}"
+      }
+    }
+  }
+}

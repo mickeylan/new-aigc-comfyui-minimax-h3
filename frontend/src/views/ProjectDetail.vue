@@ -550,6 +550,7 @@
             <router-link class="btn btn-sm btn-secondary scene-studio-entry" :to="{ path: '/studio/scene', query: { project_id: id(), scene_id: sc.id } }" title="打开本场次完整3D Studio：搭白模、人物站位、机位；历史存档需人工选择恢复">3D Studio · 白模/机位</router-link>
             <button class="btn btn-sm btn-secondary" :disabled="busy" @click="openSceneSupplement(sc)">在此后插入补镜</button>
             <button class="btn btn-sm btn-secondary" :disabled="busy" title="铅笔故事版总图，仅供审阅，不进入视频生成" @click="openStoryboardSheet(sc)">故事版总图</button>
+            <button v-if="sc.image_file && hasTemplate('minimax_h3_orbit_keyframes')" class="btn btn-sm btn-secondary" :disabled="busy" title="对当前分镜图做360°环绕，从全部帧里挑选满意的角度作为新的分镜图候选" @click="openSceneOrbit(sc)">多角度重选（环绕）</button>
             <router-link class="btn btn-sm btn-secondary" :to="{ path: `/projects/${id()}/editor`, query: { episode: sc.episode_n || activeEpN, scene: sc.id, screen_text: 1, screen_text_cue: sceneScreenTextCues(sc)[0]?.id || undefined } }">{{sceneScreenTextCues(sc).length?'编辑功能字幕/屏幕文字':'＋ 功能字幕/屏幕文字'}}</router-link>
             <!-- 画面：无图生成，有图重新生成（始终可单独触发） -->
             <template v-if="!sc.image_file">
@@ -687,6 +688,24 @@
           <p v-if="sheetLatest.source_sha256 && sheetLatest.source_sha256 !== sheetSourceHash" class="error-text">本场正文、镜头或对白在出图后已变化，此总图可能过期</p>
           <div v-if="sheetLatest.error" class="notice error-notice">{{ sheetLatest.error }}</div>
           <img v-if="sheetLatest.image" :src="api.inputUrl(id(), sheetLatest.image)" class="storyboard-sheet-image" alt="故事版总图" @click="viewer = api.inputUrl(id(), sheetLatest.image)" />
+        </template>
+      </div>
+    </div>
+
+    <div v-if="orbitScene" class="modal-mask" @click.self="closeSceneOrbit">
+      <div class="modal card modal-lg scene-orbit-modal">
+        <h2>「{{ orbitScene.title }}」多角度重选（环绕）</h2>
+        <p class="field-hint">以当前分镜图为首帧和尾帧做一次360°水平环绕：时间冻结、人物姿势不变，只有机位移动；原机位背后的背景由模型推测，不会改动作，也不做俯仰和推拉。适合2～3人、站位集中的中近景。生成后请从下方所有帧中挑选满意的角度，采用后成为新的分镜图候选，旧图可在候选中切回。</p>
+        <div v-if="orbitError" class="notice error-notice">{{ orbitError }}</div>
+        <div class="modal-actions"><button class="btn btn-ghost" :disabled="orbitBusy" @click="closeSceneOrbit">关闭</button><button class="btn" :disabled="orbitBusy || orbitGenerating" @click="submitSceneOrbit">{{ orbitGenerating ? '环绕生成中…' : (orbitFrameList.length ? '重新环绕' : '开始环绕') }}</button></div>
+        <template v-if="orbitLatest">
+          <div v-if="orbitLatest.error" class="notice error-notice">{{ orbitLatest.error }}</div>
+          <template v-if="orbitFrameList.length">
+            <img :src="api.inputUrl(id(), orbitFrameList[orbitPick])" class="orbit-preview" alt="所选角度" @click="viewer = api.inputUrl(id(), orbitFrameList[orbitPick])" />
+            <div class="field"><label>第 {{ orbitPick + 1 }} / {{ orbitFrameList.length }} 帧<span v-if="orbitLatest.adopted_frame === orbitPick">（已采用）</span></label><input v-model.number="orbitPick" type="range" min="0" :max="orbitFrameList.length - 1" step="1" class="orbit-slider" /></div>
+            <div class="orbit-thumbs"><img v-for="(file, i) in orbitFrameList" :key="file" :src="api.inputUrl(id(), file)" :class="['orbit-thumb', { active: i === orbitPick }]" :alt="`第${i + 1}帧`" loading="lazy" @click="orbitPick = i" /></div>
+            <div class="modal-actions"><button class="btn" :disabled="orbitBusy" @click="adoptSceneOrbitFrame">采用为分镜图候选</button></div>
+          </template>
         </template>
       </div>
     </div>
@@ -2135,6 +2154,87 @@ async function submitStoryboardSheet() {
     sheetError.value = requestErrorMessage(e, '故事版总图提交失败')
   } finally {
     sheetBusy.value = false
+  }
+}
+// Orbit takes re-shoot a storyboard image from other camera angles. The user picks the frame;
+// nothing replaces the storyboard until a frame is explicitly adopted as a candidate.
+const orbitScene = ref(null)
+const orbitLatest = ref(null)
+const orbitPick = ref(0)
+const orbitBusy = ref(false)
+const orbitError = ref('')
+const orbitGenerating = computed(() => !!orbitLatest.value?.task_id && !orbitLatest.value?.frames_json && !orbitLatest.value?.error)
+const orbitFrameList = computed(() => {
+  try { return JSON.parse(orbitLatest.value?.frames_json || '[]') } catch { return [] }
+})
+let orbitPollTimer = null
+function stopSceneOrbitPoll() {
+  if (orbitPollTimer) clearInterval(orbitPollTimer)
+  orbitPollTimer = null
+}
+async function loadSceneOrbits(sc) {
+  const { data } = await api.listSceneOrbits(id(), sc.id)
+  if (orbitScene.value !== sc) return
+  const latest = data.items?.[0] || null
+  if (latest?.id !== orbitLatest.value?.id || latest?.frames_json !== orbitLatest.value?.frames_json) orbitPick.value = Math.max(0, latest?.adopted_frame ?? 0)
+  orbitLatest.value = latest
+  if (!orbitGenerating.value) stopSceneOrbitPoll()
+}
+function pollSceneOrbits(sc) {
+  stopSceneOrbitPoll()
+  orbitPollTimer = setInterval(() => { loadSceneOrbits(sc).catch(() => {}) }, 5000)
+}
+async function openSceneOrbit(sc) {
+  orbitScene.value = sc
+  orbitLatest.value = null
+  orbitPick.value = 0
+  orbitError.value = ''
+  try {
+    await loadSceneOrbits(sc)
+    if (orbitScene.value === sc && orbitGenerating.value) pollSceneOrbits(sc)
+  } catch (e) {
+    orbitError.value = requestErrorMessage(e, '读取环绕结果失败')
+  }
+}
+function closeSceneOrbit() {
+  if (orbitBusy.value) return
+  stopSceneOrbitPoll()
+  orbitScene.value = null
+}
+async function submitSceneOrbit() {
+  const sc = orbitScene.value
+  if (!sc || orbitBusy.value) return
+  orbitBusy.value = true
+  orbitError.value = ''
+  try {
+    const { data } = await api.startSceneOrbit(id(), sc.id)
+    if (orbitScene.value !== sc) return
+    orbitLatest.value = data.take
+    orbitPick.value = 0
+    pollSceneOrbits(sc)
+    toast.success(data.message || '环绕多角度任务已提交')
+  } catch (e) {
+    orbitError.value = requestErrorMessage(e, '环绕多角度提交失败')
+  } finally {
+    orbitBusy.value = false
+  }
+}
+async function adoptSceneOrbitFrame() {
+  const sc = orbitScene.value
+  const take = orbitLatest.value
+  if (!sc || !take || orbitBusy.value) return
+  orbitBusy.value = true
+  orbitError.value = ''
+  try {
+    const { data } = await api.adoptSceneOrbitFrame(id(), sc.id, take.id, orbitPick.value)
+    if (orbitScene.value !== sc) return
+    orbitLatest.value = { ...take, adopted_frame: orbitPick.value }
+    toast.success(data.message || '已采用为分镜图候选')
+    await load()
+  } catch (e) {
+    orbitError.value = requestErrorMessage(e, '采用失败')
+  } finally {
+    orbitBusy.value = false
   }
 }
 // Supplement drafts are reviewed and editable here; the server re-validates dialogue against the
@@ -4746,6 +4846,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearInterval(planProgressTimer)
   stopStoryboardSheetPoll()
+  stopSceneOrbitPoll()
   detailDisposed = true
   ++loadRequestEpoch
   document.removeEventListener('visibilitychange', refreshScreenTextOnFocus)
@@ -5038,6 +5139,11 @@ onBeforeUnmount(() => {
 /* 角色档案编辑样式 */
 .modal-lg { max-width: 800px; }
 .storyboard-sheet-image { width: 100%; margin-top: 8px; border: 1px solid var(--border, #ddd); cursor: zoom-in; }
+.orbit-preview { display: block; max-width: 100%; max-height: 420px; margin: 8px auto; border: 1px solid var(--border, #ddd); cursor: zoom-in; }
+.orbit-slider { width: 100%; }
+.orbit-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 4px; max-height: 240px; overflow-y: auto; }
+.orbit-thumb { width: 100%; aspect-ratio: 1; object-fit: cover; border: 2px solid transparent; cursor: pointer; }
+.orbit-thumb.active { border-color: var(--primary, #409eff); }
 .char-edit-tabs {
   display: flex;
   gap: 8px;

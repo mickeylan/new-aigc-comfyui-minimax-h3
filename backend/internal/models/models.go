@@ -1700,3 +1700,19 @@ type StoryboardSheet struct {
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
+
+// SceneOrbitTake is one 360° orbit run around a Scene's storyboard image. Its frames are saved
+// for the user to pick a camera angle; nothing replaces the storyboard until a frame is adopted.
+type SceneOrbitTake struct {
+	ID          uint      `gorm:"primaryKey" json:"id"`
+	ProjectID   uint      `gorm:"index" json:"project_id"`
+	SceneID     uint      `gorm:"index" json:"scene_id"`
+	SourceImage string    `json:"source_image"` // Scene.ImageFile at submit
+	TaskID      string    `gorm:"index" json:"task_id"`
+	FramesJSON  string    `gorm:"type:text" json:"frames_json"` // JSON []string, in orbit order
+	Error       string    `gorm:"type:text" json:"error"`
+	// AdoptedFrame is the last frame index adopted as a storyboard candidate (-1 when none).
+	AdoptedFrame int       `gorm:"default:-1" json:"adopted_frame"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}

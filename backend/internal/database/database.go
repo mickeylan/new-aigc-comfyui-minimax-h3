@@ -103,6 +103,7 @@ func Init(cfg *config.Config) (*gorm.DB, error) {
 		&models.ScenePrevisualization{},
 		&models.ShotPrevisFrame{},
 		&models.StoryboardSheet{},
+		&models.SceneOrbitTake{},
 		&models.DialogueAudioCandidate{},
 		&models.SceneAudioCandidate{},
 		&models.Skill{},

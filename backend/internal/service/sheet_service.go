@@ -306,6 +306,7 @@ func (s *ProjectService) syncSheets() {
 	}
 	changed = s.syncRegistrationPhotos() || changed
 	changed = s.syncStoryboardSheets() || changed
+	changed = s.syncSceneOrbits() || changed
 	changed = s.syncFrameConversions() || changed
 	changed = s.syncTopviewStructures() || changed
 	changed = s.syncLocationPanoramas() || changed
