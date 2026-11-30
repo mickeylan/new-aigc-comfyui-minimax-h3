@@ -12,6 +12,14 @@ test('orbit re-shoot is an optional entry shown only for a storyboard image and 
   assert.match(detail, /v-if="sc\.image_file && hasTemplate\('minimax_h3_orbit_keyframes'\)"[^>]*@click="openSceneOrbit\(sc\)">多角度重选（环绕）<\/button>/)
 })
 
+test('orbit tells the user its subject limits and keeps the storyboard aspect ratio', () => {
+  const modal = detail.slice(detail.indexOf('scene-orbit-modal'), detail.indexOf('<template v-if="orbitLatest">'))
+  assert.match(modal, /仅适合1～3人、站位集中的中近景/)
+  assert.match(modal, /多人、人物分散或远景全景时大概率转不起来/)
+  assert.match(modal, /画幅保持原图比例（如16:9），不裁切、不拉伸/)
+  assert.doesNotMatch(detail, /\.orbit-thumb \{[^}]*aspect-ratio: 1/)
+})
+
 test('the user picks the frame and only an explicit adopt replaces the storyboard', () => {
   assert.match(detail, /时间冻结、人物姿势不变，只有机位移动/)
   assert.match(detail, /type="range" min="0" :max="orbitFrameList\.length - 1"/)

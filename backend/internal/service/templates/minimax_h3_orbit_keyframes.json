@@ -1,7 +1,7 @@
 {
   "name": "MiniMax H3 环绕多角度关键帧",
   "code": "minimax_h3_orbit_keyframes",
-  "description": "以同一张分镜图作为首帧和尾帧，叠加 360° 环绕 LoRA，输出 73 张逐帧图片，供用户人工挑选满意的角度作为分镜图候选。时间冻结，只有机位水平环绕。",
+  "description": "以同一张分镜图作为首帧和尾帧，叠加 360° 环绕 LoRA，输出 73 张逐帧图片，供用户人工挑选满意的角度作为分镜图候选。时间冻结，只有机位水平环绕。输出宽高由后端按分镜图原比例计算；分镜图先等比缩放到该尺寸再同时作为首尾帧，保证首尾帧逐像素相同、不拉伸。",
   "inputs": [
     {
       "key": "prompt",
@@ -124,11 +124,11 @@
         "height": "{{height}}",
         "length": "{{length}}",
         "first_frame": [
-          "100",
+          "101",
           0
         ],
         "last_frame": [
-          "100",
+          "101",
           0
         ]
       }
@@ -187,6 +187,22 @@
       "class_type": "LoadImage",
       "inputs": {
         "image": "{{img:source_image}}"
+      }
+    },
+    "101": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "100",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": "{{width}}",
+        "height": "{{height}}",
+        "crop": "center"
+      },
+      "_meta": {
+        "title": "等比缩放到输出尺寸：H3 对首帧拉伸、对尾帧裁切，先统一尺寸才能让首尾帧完全相同"
       }
     }
   }

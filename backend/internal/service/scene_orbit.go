@@ -1,15 +1,21 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
+	"math"
 	"net/http"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+
+	"golang.org/x/image/draw"
 
 	"comfyui-console/internal/models"
 	"github.com/gin-gonic/gin"
@@ -22,6 +28,47 @@ const orbitKeyframesTemplateCode = "minimax_h3_orbit_keyframes"
 const orbitKeyframesPrompt = "One frozen instant. Only the camera moves. In a continuous 360 orbit. Preserve every person and object in exactly the same world position, orientation, shape and pose throughout the shot. Airborne objects remain suspended at the captured height and angle: no wobbling, shaking, spinning, drifting, falling or continued action. Keep faces, hands, clothing, liquids and the background motionless while retaining their natural appearance. Camera parallax is the only source of apparent movement. No cuts, zoom, morphing or added objects."
 
 var errSceneOrbitActive = errors.New("该分镜的环绕多角度任务正在生成")
+
+// orbitCanvas picks the 32-pixel-grid canvas closest to the storyboard's aspect ratio whose pixel count
+// stays near the LoRA's trained 768×768. A square canvas would distort a 16:9 storyboard:
+// MiniMaxH3ImageToVideo stretches the first frame but cover-crops the last, so the two ends differ
+// and fake a horizontal stretch instead of an orbit.
+func orbitCanvas(w, h int) (int, int, error) {
+	if w <= 0 || h <= 0 {
+		return 0, 0, fmt.Errorf("分镜图尺寸无效")
+	}
+	const pixels = 768 * 768
+	ratio := float64(w) / float64(h)
+	bestW, bestH, bestDrift, bestArea := 0, 0, math.Inf(1), math.Inf(1)
+	for ch := 256; ch <= 1280; ch += 32 {
+		cw := int(math.Round(float64(ch)*ratio/32)) * 32
+		area := float64(cw*ch) / pixels
+		if cw < 256 || cw > 1280 || area < 0.7 || area > 1.3 {
+			continue
+		}
+		drift, areaGap := math.Abs(float64(cw)/float64(ch)/ratio-1), math.Abs(area-1)
+		if drift < bestDrift-1e-9 || (math.Abs(drift-bestDrift) <= 1e-9 && areaGap < bestArea) {
+			bestW, bestH, bestDrift, bestArea = cw, ch, drift, areaGap
+		}
+	}
+	if bestW == 0 || bestDrift > frameConvertMaxRatioDrift {
+		return 0, 0, fmt.Errorf("分镜图宽高比 %.2f 超出环绕可保持的范围，为避免裁切或变形未提交", ratio)
+	}
+	return bestW, bestH, nil
+}
+
+// orbitImageSize reads a project image's pixel size without decoding it.
+func (s *ProjectService) orbitImageSize(projectID uint, name string) (int, int, error) {
+	data, err := s.readProjectInput(projectID, name)
+	if err != nil {
+		return 0, 0, fmt.Errorf("读取分镜图失败: %w", err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, fmt.Errorf("无法读取分镜图尺寸: %w", err)
+	}
+	return cfg.Width, cfg.Height, nil
+}
 
 // orbitFrames decodes a take's saved frame files in orbit order.
 func orbitFrames(take *models.SceneOrbitTake) []string {
@@ -48,7 +95,15 @@ func (s *ProjectService) StartSceneOrbit(sc *models.Scene) (*models.SceneOrbitTa
 		return nil, err
 	}
 	source := filepath.Base(sc.ImageFile)
-	task, err := s.tasks.CreateTask(CreateTaskReq{TemplateID: tpl.ID, Prompt: orbitKeyframesPrompt, Params: map[string]any{"seed": -1},
+	sw, sh, err := s.orbitImageSize(sc.ProjectID, source)
+	if err != nil {
+		return nil, err
+	}
+	width, height, err := orbitCanvas(sw, sh)
+	if err != nil {
+		return nil, err
+	}
+	task, err := s.tasks.CreateTask(CreateTaskReq{TemplateID: tpl.ID, Prompt: orbitKeyframesPrompt, Params: map[string]any{"seed": -1, "width": width, "height": height},
 		Files: map[string][]FileMeta{"source_image": {{TaskID: fmt.Sprint(sc.ProjectID), Name: source}}}})
 	if err != nil {
 		return nil, fmt.Errorf("创建环绕多角度任务失败: %w", err)
@@ -148,19 +203,59 @@ func (s *ProjectService) AdoptSceneOrbitFrame(sc *models.Scene, take *models.Sce
 	if frameIndex < 0 || frameIndex >= len(frames) {
 		return nil, fmt.Errorf("帧序号 %d 超出范围（共 %d 帧）", frameIndex, len(frames))
 	}
+	file, generated, err := s.orbitFrameAtSourceSize(sc.ProjectID, take, frames[frameIndex])
+	if err != nil {
+		return nil, err
+	}
 	candidate, err := s.completeSceneCandidate(SceneCandidateCapture{
 		ProjectID: sc.ProjectID, SceneID: sc.ID, MediaType: "image",
 		TaskID: studioCandidateTaskID("orbit-image", sc.ID),
-		File:   frames[frameIndex],
+		File:   file,
 		Prompt: sc.ImagePrompt,
 		Provenance: map[string]any{"source": "orbit_keyframe", "orbit_task_id": take.TaskID,
-			"frame_index": frameIndex, "frame_count": len(frames), "source_image": take.SourceImage},
+			"frame_index": frameIndex, "frame_count": len(frames), "source_image": take.SourceImage,
+			"orbit_frame": frames[frameIndex], "generated_size": generated},
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.db.Model(&models.SceneOrbitTake{}).Where("id = ?", take.ID).Update("adopted_frame", frameIndex)
 	return candidate, nil
+}
+
+// orbitFrameAtSourceSize resamples a picked orbit frame to the source storyboard's exact pixel size, so
+// an adopted frame replaces the storyboard at its original dimensions. The orbit ran at a smaller
+// canvas of the same aspect ratio; the enlargement adds no detail.
+func (s *ProjectService) orbitFrameAtSourceSize(projectID uint, take *models.SceneOrbitTake, frame string) (string, string, error) {
+	sw, sh, err := s.orbitImageSize(projectID, take.SourceImage)
+	if err != nil {
+		return "", "", fmt.Errorf("无法按原分镜图尺寸采用: %w", err)
+	}
+	data, err := s.readProjectInput(projectID, frame)
+	if err != nil {
+		return "", "", fmt.Errorf("读取环绕帧失败: %w", err)
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return "", "", fmt.Errorf("无法解码环绕帧: %w", err)
+	}
+	b := src.Bounds()
+	generated := fmt.Sprintf("%dx%d", b.Dx(), b.Dy())
+	if b.Dx() == sw && b.Dy() == sh {
+		return frame, generated, nil
+	}
+	dst := image.NewRGBA(image.Rect(0, 0, sw, sh))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), src, b, draw.Src, nil)
+	var out bytes.Buffer
+	if err := png.Encode(&out, dst); err != nil {
+		return "", "", err
+	}
+	name := strings.TrimSuffix(frame, filepath.Ext(frame)) + fmt.Sprintf("_%dx%d.png", sw, sh)
+	path, _, err := s.upload.SaveFile(fmt.Sprint(projectID), "image", name, out.Bytes())
+	if err != nil {
+		return "", "", fmt.Errorf("保存原尺寸环绕帧失败: %w", err)
+	}
+	return filepath.Base(path), generated, nil
 }
 
 func (s *Service) HandleStartSceneOrbit(c *gin.Context) {
