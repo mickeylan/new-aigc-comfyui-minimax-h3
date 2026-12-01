@@ -38,6 +38,8 @@ import { FKHelper } from "./posing/FKHelper.js";
 import { HumanIKHelper } from "./humans/ikHandles";
 import HumanPosePanel, { bodyPartLabels, limbLabels } from "./humans/HumanPosePanel";
 import { resolveHumanRig } from "./humans/humanRig";
+import { freeHumanSpot } from "./humans/placement";
+import { humanAttachmentIds, humanAttachments, toggleHumanAttachment, type HumanAttachmentId } from "./humans/humanAttachments";
 import { bakeBodyProfile } from "./humans/humanBody";
 import { castSummary, fetchCastProfiles, type CastProfile } from "./humans/castProfiles";
 import { clayCastMaterials, type ClayCast } from "./humans/clayPalette";
@@ -1682,6 +1684,11 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     }
   };
 
+  // 没有落点时人体不再叠在中心：避开场上已有的可见人物，左右交替错开。
+  const humanSpot = () => freeHumanSpot(objectsRef.current
+    .filter((entry) => entry.object.visible && resolveHumanRig(entry.object))
+    .map((entry) => entry.object.position));
+
   // 标准人体（MPFB CC0）：点选时才拉取 GLB，按真实尺寸放入；体型由「套用体型」再烘焙。
   const addStandardHuman = async (id: import('./humans/standardHumans').StandardHumanId) => {
     const operation = operationsRef.current.start("正在载入标准人体…");
@@ -1692,7 +1699,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       const { loadStandardHuman } = await import('./humans/standardHumans');
       const object = await loadStandardHuman(id);
       if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object }); return; }
-      addObject(object, object.name, null, { trueScale: true });
+      addObject(object, object.name, humanSpot(), { trueScale: true });
       setStatus(`已放入${object.name}（约 ${new THREE.Box3().setFromObject(object).getSize(new THREE.Vector3()).y.toFixed(2)} 米）；进入骨骼摆姿可套用角色体型、手型与双人预设`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1706,7 +1713,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     const { parseVrm, vrmLicenseNote } = await import('./humans/vrmImport');
     const { scene: object, meta } = await parseVrm(buffer);
     if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object }); return; }
-    addObject(object, object.name, dropPoint, { trueScale: true });
+    addObject(object, object.name, dropPoint ?? humanSpot(), { trueScale: true });
     setStatus(`已放入 VRM 人物「${object.name}」。${vrmLicenseNote(meta)}`);
   };
 
@@ -3046,6 +3053,34 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     syncObjects(); selectObject(copy.id);
     setStatus(`已为「${entry.name}」套用角色「${profile.name}」的体型（${castSummary(profile)}），姿势已回到初始；可撤销`);
   }, [castList, syncObjects, selectObject]);
+  // 服装/道具剪影：在副本上增减再整体替换（历史记录不存几何体），姿势保留，撤销即换回。
+  const toggleAttachment = useCallback((id: HumanAttachmentId) => {
+    stopAnimation();
+    const entry = objectsRef.current.find((item) => item.id === selectedIdRef.current);
+    if (!entry || entry.locked || !entry.object.visible) return;
+    const before = humanAttachmentIds(entry.object);
+    let copy: SceneObjectEntry, worn: boolean;
+    try {
+      const resources = saveAnimationClips(entry.object);
+      const object = duplicateMesh(entry.object);
+      object.animations = restoreAnimationClips(object, resources);
+      object.position.copy(entry.object.position); object.quaternion.copy(entry.object.quaternion); object.scale.copy(entry.object.scale);
+      object.updateMatrixWorld(true);
+      worn = toggleHumanAttachment(object, id);
+      copy = { ...entry, object };
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return; }
+    historyRef.current.checkpoint(objectsRef.current);
+    sceneRef.current?.remove(entry.object);
+    sceneRef.current?.add(copy.object);
+    objectsRef.current = objectsRef.current.map((item) => (item === entry ? copy : item));
+    historyRef.current.collect(objectsRef.current);
+    syncObjects(); selectObject(copy.id);
+    const label = humanAttachments[id].label;
+    const dropped = before.filter((other) => other !== id && !humanAttachmentIds(copy.object).includes(other)).map((other) => humanAttachments[other].label);
+    setStatus(worn
+      ? `已给「${entry.name}」加上${label}剪影${dropped.length ? `（放下了${dropped.join("、")}）` : ""}；只表达轮廓，可撤销${humanAttachments[id].kind === "prop" ? "，可再套「握剑」手型" : ""}`
+      : `已摘下「${entry.name}」的${label}剪影（可撤销）`);
+  }, [syncObjects, selectObject]);
   // 导演摆的简易人物换成标准人体：沿用同一 id、位置朝向、角色绑定与体型，姿势按规范骨名迁移；撤销即换回。
   // 导演表演动作是按简易人物骨架写的，不迁移；当前分镜计划用到该人物时先确认。
   const replaceWithStandard = useCallback(async (id: import('./humans/standardHumans').StandardHumanId) => {
@@ -3071,7 +3106,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       objectsRef.current = objectsRef.current.map((item) => (item === entry ? copy : item));
       historyRef.current.collect(objectsRef.current);
       syncObjects(); selectObject(copy.id);
-      setStatus(`已把「${entry.name}」换成${label}${result.baked ? `，沿用角色「${result.character ?? "已套用"}」的体型` : ""}；迁移了 ${result.bones} 根骨的姿势，请再手动修正（可撤销）`);
+      setStatus(`已把「${entry.name}」换成${label}${result.baked ? `，沿用角色「${result.character ?? "已套用"}」的体型` : ""}${result.attachments ? `，重新穿戴 ${result.attachments} 件服装/道具剪影` : ""}；迁移了 ${result.bones} 根骨的姿势，请再手动修正（可撤销）`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -6450,6 +6485,8 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                   onLoadCast={() => void loadCast()}
                   onApplyCast={applyCastToSelected}
                   onReplaceStandard={objects.find((item) => item.id === selectedId)?.object.userData.standardHuman ? undefined : (id) => void replaceWithStandard(id)}
+                  attachments={(() => { const selected = objects.find((item) => item.id === selectedId)?.object; return selected ? humanAttachmentIds(selected) : []; })()}
+                  onAttachment={toggleAttachment}
                   onSingle={(id: SinglePoseId) => editHuman(`套用「${singlePosePresets[id].label}」`, (rig) => { applySinglePreset(rig, id); if (feetPinned) { ikRef.current?.setFeetPinned(false); setFeetPinned(false); } })}
                   onHand={(() => { const selected = objects.find((item) => item.id === selectedId)?.object; const rig = selected && resolveHumanRig(selected); return rig && hasFingers(rig) ? (side: "left" | "right" | "both", id: HandPoseId) => editHuman(`${side === "both" ? "双手" : side === "left" ? "左手" : "右手"}${handPosePresets[id].label}`, (human) => applyHandPreset(human, side, id)) : undefined; })()}
                   onMirror={() => editHuman("左右镜像", (rig) => mirrorPose(rig))}

@@ -3,6 +3,7 @@
 import * as THREE from "three";
 import { bakeBodyProfile, type BodyProfile } from "./humanBody";
 import { bindWorldMatrices, primarySkinnedMesh, resolveHumanRig, type CanonicalBone, type HumanRig } from "./humanRig";
+import { humanAttachmentIds, wearHumanAttachment } from "./humanAttachments";
 
 function depth(node: THREE.Object3D) { let d = 0; for (let p = node.parent; p; p = p.parent) d++; return d; }
 
@@ -45,11 +46,11 @@ export function transferPose(from: HumanRig, to: HumanRig): number {
   return count;
 }
 
-export interface HumanSwapResult { character: string | null; bones: number; baked: boolean }
+export interface HumanSwapResult { character: string | null; bones: number; baked: boolean; attachments: number }
 
 /**
  * 用 replacement 接替 original：复制变换；original 套过角色体型则在 replacement 上按同一档案烘焙；
- * 最后迁移姿势。original 不被修改。replacement 必须是尚未烘焙、未进场景的新对象。
+ * 再按新身体穿上同样的服装/道具剪影，最后迁移姿势。original 不被修改。replacement 必须是尚未烘焙、未进场景的新对象。
  */
 export function prepareHumanSwap(original: THREE.Object3D, replacement: THREE.Object3D): HumanSwapResult {
   const from = resolveHumanRig(original);
@@ -67,6 +68,8 @@ export function prepareHumanSwap(original: THREE.Object3D, replacement: THREE.Ob
   }
   const to = resolveHumanRig(replacement);
   if (!to) throw new Error("标准人体骨架无法识别");
+  const attachments = humanAttachmentIds(original);
+  attachments.forEach(id => wearHumanAttachment(replacement, id));
   const bones = transferPose(from, to);
-  return { character: body?.character ?? null, bones, baked };
+  return { character: body?.character ?? null, bones, baked, attachments: attachments.length };
 }

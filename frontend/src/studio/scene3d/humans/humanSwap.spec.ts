@@ -2,7 +2,8 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { createRiggedPerson } from '../toonflow/riggedPerson';
-import { resolveHumanRig } from './humanRig';
+import { primarySkinnedMesh, resolveHumanRig } from './humanRig';
+import { humanAttachmentIds, wearHumanAttachment } from './humanAttachments';
 import { bakeBodyProfile } from './humanBody';
 import { applySinglePreset } from './humanPose';
 import { loadStandardHuman } from './standardHumans';
@@ -51,6 +52,17 @@ describe('换成标准人体', () => {
     replacement.updateMatrixWorld(true);
     expect(at(replacement, 'hips').y).toBeLessThan(standingHips - 0.2);
     expect(at(replacement, 'leftShin').z - at(replacement, 'hips').z).toBeGreaterThan(0.25);
+  });
+
+  it('换人体时服装/道具剪影一并换上，按新身体重新量体', async () => {
+    const original = createRiggedPerson('#fff');
+    wearHumanAttachment(original, 'robe'); wearHumanAttachment(original, 'sword');
+    const replacement = await loadStandardHuman('male', loadFromDisk);
+    expect(prepareHumanSwap(original, replacement).attachments).toBe(2);
+    expect(humanAttachmentIds(replacement).sort()).toEqual(['robe', 'sword']);
+    const robe = replacement.getObjectByName('humanAttachment:robe') as THREE.SkinnedMesh;
+    expect(robe.skeleton).toBe(primarySkinnedMesh(replacement)!.skeleton);
+    expect(humanAttachmentIds(original).sort()).toEqual(['robe', 'sword']);
   });
 
   it('不是人体时明确报错', async () => {

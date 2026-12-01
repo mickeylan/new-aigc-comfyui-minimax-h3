@@ -2,6 +2,7 @@
 // 只发出意图，实际改骨骼由 Scene3DStage 负责（含撤销检查点）。
 import { useState } from "react";
 import { handPosePresets, pairPosePresets, singlePosePresets, type BodyPart, type HandPoseId, type Limb, type PairPoseId, type SinglePoseId } from "./humanPose";
+import { humanAttachments, type HumanAttachmentId } from "./humanAttachments";
 
 export const bodyPartLabels: Record<BodyPart, string> = {
   head: "头", chest: "胸口", chestBack: "后背正中", backL: "左后背", backR: "右后背",
@@ -21,6 +22,9 @@ export interface HumanPosePanelProps {
   onApplyCast?: (name: string) => void;
   /** 当前人物不是标准人体时才给：换成标准人体（保留位置、角色与体型）。 */
   onReplaceStandard?: (id: "male" | "female") => void;
+  /** 当前人物身上的服装/道具剪影；配合 onAttachment 切换。 */
+  attachments?: HumanAttachmentId[];
+  onAttachment?: (id: HumanAttachmentId) => void;
   feetPinned: boolean;
   disabled?: boolean;
   onSingle: (id: SinglePoseId) => void;
@@ -36,7 +40,7 @@ export interface HumanPosePanelProps {
 const button = "rounded-md bg-white/5 px-2 py-1 text-[11px] text-white/70 hover:bg-white/10 disabled:opacity-40";
 const select = "w-full rounded-md border border-white/10 bg-black/30 px-1.5 py-1 text-[11px] text-white/80";
 
-export default function HumanPosePanel({ partners, cast = null, bakedCharacter = null, onLoadCast, onApplyCast, onReplaceStandard, feetPinned, disabled, onSingle, onHand, onMirror, onLookAt, onPinFeet, onPair, onContact }: HumanPosePanelProps) {
+export default function HumanPosePanel({ partners, cast = null, bakedCharacter = null, onLoadCast, onApplyCast, onReplaceStandard, attachments = [], onAttachment, feetPinned, disabled, onSingle, onHand, onMirror, onLookAt, onPinFeet, onPair, onContact }: HumanPosePanelProps) {
   const [partnerId, setPartnerId] = useState("");
   const [castName, setCastName] = useState("");
   const chosenCast = cast?.some(item => item.name === castName) ? castName : cast?.[0]?.name ?? "";
@@ -69,6 +73,17 @@ export default function HumanPosePanel({ partners, cast = null, bakedCharacter =
         <div className="flex gap-1" data-testid="human-replace-standard">
           <button type="button" disabled={disabled} className={`flex-1 ${button}`} onClick={() => onReplaceStandard("male")}>换成标准男性</button>
           <button type="button" disabled={disabled} className={`flex-1 ${button}`} onClick={() => onReplaceStandard("female")}>换成标准女性</button>
+        </div>
+      )}
+      {onAttachment && (
+        <div className="space-y-1" data-testid="human-attachments">
+          <div className="text-[11px] text-white/50">服装/道具剪影（只表达轮廓；道具拿在右手，一次一件）</div>
+          <div className="grid grid-cols-4 gap-1">
+            {(Object.keys(humanAttachments) as HumanAttachmentId[]).map(id => {
+              const worn = attachments.includes(id);
+              return <button key={id} type="button" disabled={disabled} aria-pressed={worn} className={`${button} ${worn ? "bg-emerald-500/25 text-emerald-100" : ""}`} onClick={() => onAttachment(id)}>{humanAttachments[id].label}</button>;
+            })}
+          </div>
         </div>
       )}
       <div className="grid grid-cols-4 gap-1">

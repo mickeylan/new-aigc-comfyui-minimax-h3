@@ -72,6 +72,18 @@ it('换成标准人体：只在给出回调时显示，并发出男女意图', a
   expect(onReplaceStandard).toHaveBeenCalledWith('female');
 });
 
+it('服装/道具剪影：只在给出回调时显示，已穿的标为按下', async () => {
+  await render();
+  expect(host.querySelector('[data-testid="human-attachments"]')).toBeNull();
+  await act(async () => root!.unmount()); host.remove(); root = undefined;
+  const onAttachment = vi.fn();
+  await render({ onAttachment, attachments: ['robe'] });
+  expect(button('长袍/长裙').getAttribute('aria-pressed')).toBe('true');
+  expect(button('剑').getAttribute('aria-pressed')).toBe('false');
+  await act(async () => button('剑').click());
+  expect(onAttachment).toHaveBeenCalledWith('sword');
+});
+
 it('双人预设与接触作用于选中的搭档', async () => {
   const f = await render({ partners: [{ id: 'a', name: '林冲' }, { id: 'b', name: '鲁智深' }] });
   await choose('搭档', 'b');
