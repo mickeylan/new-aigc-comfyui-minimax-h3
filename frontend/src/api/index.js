@@ -274,6 +274,9 @@ export const api = {
   createCharacter: (id, data) => http.post(`/projects/${id}/characters`, data),
   updateCharacter: (id, cid, data) => http.put(`/projects/${id}/characters/${cid}`, data),
   renameCharacter: (id, cid, name) => http.patch(`/projects/${id}/characters/${cid}/name`, { name }),
+  // 3D 白模体型档案（身高/体型/年龄段/比例），不使标准像或四视图失效
+  updateCharacterBodyProfile: (id, cid, data) => http.put(`/projects/${id}/characters/${cid}/body-profile`, data),
+  updateProjectBodyProportion: (id, bodyProportion) => http.put(`/projects/${id}/body-proportion`, { body_proportion: bodyProportion }),
   deleteCharacter: (id, cid) => http.delete(`/projects/${id}/characters/${cid}`),
   generateCharacterPortrait: (id, cid) => http.post(`/projects/${id}/characters/${cid}/portrait`),
   recoverCharacterPortrait: (id, cid) => http.post(`/projects/${id}/characters/${cid}/portrait/recover`),

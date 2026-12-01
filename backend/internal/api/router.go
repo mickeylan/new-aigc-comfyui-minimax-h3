@@ -320,6 +320,8 @@ func NewRouter(cfg *config.Config, svc *service.Service) *gin.Engine {
 	r.POST("/api/projects/:id/characters/portraits", svc.HandleGenerateAllPortraits)
 	r.PUT("/api/projects/:id/characters/:cid", svc.HandleUpdateCharacter)
 	r.PATCH("/api/projects/:id/characters/:cid/name", svc.HandleRenameCharacter)
+	r.PUT("/api/projects/:id/characters/:cid/body-profile", svc.HandleUpdateCharacterBodyProfile) // 3D 白模体型档案（不使形象失效）
+	r.PUT("/api/projects/:id/body-proportion", svc.HandleUpdateProjectBodyProportion)             // 项目默认白模比例
 	r.DELETE("/api/projects/:id/characters/:cid", svc.HandleDeleteCharacter)
 	r.POST("/api/projects/:id/characters/:cid/portrait", svc.HandleGenerateCharacterPortrait)
 	r.GET("/api/projects/:id/characters/:cid/face-design", svc.HandleFaceDesignOptions)

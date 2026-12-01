@@ -171,7 +171,8 @@ type Project struct {
 	PipelineStage            string            `gorm:"column:pipeline_stage;index" json:"pipeline_stage"`         // plan/script/images/videos/merge/finished/failed
 	PipelineEpisode          int               `gorm:"column:pipeline_episode;default:1" json:"pipeline_episode"` // 当前一键生成流水线的目标集数
 	AutoGenerate             bool              `gorm:"column:auto_generate" json:"auto_generate"`
-	StopAfterScript          bool              `gorm:"column:stop_after_script" json:"-"` // 自动流水线生成完第一集剧本后停止（后续由人工处理）
+	StopAfterScript          bool              `gorm:"column:stop_after_script" json:"-"`                     // 自动流水线生成完第一集剧本后停止（后续由人工处理）
+	BodyProportion           string            `gorm:"column:body_proportion;size:16" json:"body_proportion"` // 3D 白模默认比例：空(写实)/realistic/anime
 
 	// 小说导入相关字段（仅 source_type=novel 时有效）
 	NovelFilePath  string            `gorm:"column:novel_file_path" json:"novel_file_path,omitempty"`             // 原始小说文件路径
@@ -421,6 +422,12 @@ type Character struct {
 	ProfileStatus   CharacterProfileStatus `gorm:"column:profile_status;default:draft" json:"profile_status"` // 档案审核状态
 	ReviewNote      string                 `gorm:"type:text" json:"review_note"`                              // 审核意见（驳回原因或备注）
 	ProfileVersion  int                    `gorm:"column:profile_version;default:0" json:"profile_version"`   // 档案版本号（用于追踪修改历史）
+
+	// --- 3D 白模体型档案：只由人工确认后保存，驱动预演人物的身高/体型/比例，不参与生图提示词 ---
+	BodyHeight     float64 `gorm:"column:body_height;default:0" json:"body_height"`       // 身高（米），0=未设定
+	BodyBuild      string  `gorm:"column:body_build;size:16" json:"body_build"`           // 空/slim/average/strong/heavy
+	BodyAgeGroup   string  `gorm:"column:body_age_group;size:16" json:"body_age_group"`   // 空/child/teen/adult/elder
+	BodyProportion string  `gorm:"column:body_proportion;size:16" json:"body_proportion"` // 空(跟随项目)/realistic/anime
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

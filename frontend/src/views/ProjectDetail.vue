@@ -185,6 +185,7 @@
               </div>
               <p v-if="ch.trait" class="char-trait">🎨 {{ ch.trait }}</p>
               <p v-if="ch.style" class="char-style">👔 {{ ch.style }}</p>
+              <span v-if="bodyProfileSummary(ch, project?.body_proportion)" class="char-voice" title="3D 白模体型档案">🧍 {{ bodyProfileSummary(ch, project?.body_proportion) }}</span>
               <span v-if="ch.voice_id" class="char-voice" title="已用参考语音注册复刻音色，配音音色全剧一致">🎤 复刻音色（参考语音）</span>
               <span v-else-if="ch.voice" class="char-voice">🎵 音色：{{ ch.voice }}</span>
               <span class="char-appear">出场 {{ characterCounts[ch.id] || 0 }} 场</span>
@@ -976,6 +977,14 @@
           </select>
           <div class="field-hint">切换画幅后需重新生成画面与视频</div>
         </div>
+        <div class="field">
+          <label>3D 白模默认比例 <span class="optional">角色未单独设定时使用</span></label>
+          <select v-model="projectForm.body_proportion" class="input">
+            <option value="">写实（默认）</option>
+            <option v-for="o in bodyProportionOptions" :key="o.value" :value="o.value">{{ o.label }}</option>
+          </select>
+          <div class="field-hint">只影响 3D 预演白模的头身比与腿长；最终画风仍由参考图决定，不会作废已有画面。</div>
+        </div>
         <div class="field-row">
           <div class="field">
             <label>H3 全项目旁白音色</label>
@@ -1051,6 +1060,17 @@
               <option v-for="v in voicePresets" :key="v" :value="v" />
             </datalist>
             <div class="field-hint">角色级音色优先于平台设置的角色音色映射；上传参考语音复刻的音色优先级最高（在角色卡片上传）</div>
+          </div>
+          <div class="field" data-testid="character-body-profile">
+            <div class="field-label-actions"><label>3D 白模体型 <span class="optional">只用于预演白模，不影响档案审核与已有参考图</span></label><button class="btn btn-sm btn-secondary" type="button" @click="suggestCharacterBody">从外貌描述推测</button></div>
+            <div class="field-row">
+              <input v-model="charBodyForm.body_height" class="input" type="number" min="0.5" max="2.6" step="0.01" placeholder="身高（米），如 1.75" />
+              <select v-model="charBodyForm.body_build" class="input"><option value="">体型未设定</option><option v-for="o in bodyBuildOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+              <select v-model="charBodyForm.body_age_group" class="input"><option value="">年龄段未设定</option><option v-for="o in bodyAgeGroupOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+              <select v-model="charBodyForm.body_proportion" class="input"><option value="">比例跟随项目</option><option v-for="o in bodyProportionOptions" :key="o.value" :value="o.value">{{ o.label }}</option></select>
+            </div>
+            <div v-if="charBodyEvidence" class="field-hint">已按原文推测并填入，请核对后保存：{{ charBodyEvidence }}</div>
+            <div class="field-hint">放进 3D 预演时按此缩放人物，多人同框的身高差、胖瘦才会准确。留空则用标准成年人（1.75m、匀称）。</div>
           </div>
         </div>
 
@@ -1430,6 +1450,7 @@ import AssetDesignPanel from '../components/AssetDesignPanel.vue'
 import CharacterProfileDesign from '../components/CharacterProfileDesign.vue'
 import { promptReferenceIssues } from '../utils/promptReferences.js'
 import { groupOutfitsByStage } from '../utils/characterAgeStage.js'
+import { bodyAgeGroupOptions, bodyBuildOptions, bodyProfileForm, bodyProfilePayload, bodyProfileSummary, bodyProportionOptions, emptyBodyProfile, suggestBodyProfileFromText } from '../utils/characterBody.js'
 import { overlayDialogueExclusions, setDialogueItemExcluded, snapshotDialogueExclusions } from '../utils/dialogueAnalysis'
 import { estimateDialogueListDuration } from '../utils/dialogueDuration.js'
 import { MODEL_LIMIT_DEFAULTS, mergeModelLimits } from '../utils/modelLimits.js'
@@ -1504,6 +1525,9 @@ const curEpDubReady = computed(() => {
 })
 const editingCharacter = ref(null)
 const charForm = reactive({ name: '', role: '', trait: '', style: '', voice: '', portrait_engine: 'krea2', sheet_engine: 'moss' })
+// 3D 白模体型档案单独保存，避免影响角色形象的审核与参考图。
+const charBodyForm = reactive(emptyBodyProfile())
+const charBodyEvidence = ref('')
 
 // 角色档案（LumxAI 风格）状态
 const charProfileTab = ref('basic') // basic / profile / prompt
@@ -1848,7 +1872,7 @@ const sceneImagePromptIssues = computed(() => promptReferenceIssues(sceneForm.im
 const sceneOutfitOptions = ref({})
 const selectedSceneOutfits = ref({})
 const sceneOutfitsBaseline = ref(null)
-const projectForm = reactive({ title: '', genre: '', style: '', synopsis: '', audience: '', tone: '', ending: '', episodes: 10, aspect_ratio: '16:9', narrator_voice_gender: '', narrator_voice_description: '' })
+const projectForm = reactive({ title: '', genre: '', style: '', synopsis: '', audience: '', tone: '', ending: '', episodes: 10, aspect_ratio: '16:9', narrator_voice_gender: '', narrator_voice_description: '', body_proportion: '' })
 let timer = null
 let pollTimer = null
 let loadRequestEpoch = 0
@@ -3596,10 +3620,14 @@ async function toggleCharacterHistory(ch) {
 }
 function openCreateCharacter() {
   Object.assign(charForm, { name: '', role: '', trait: '', style: '', voice: '', portrait_engine: 'krea2', sheet_engine: 'moss' })
+  Object.assign(charBodyForm, emptyBodyProfile())
+  charBodyEvidence.value = ''
   editingCharacter.value = 'new'
 }
 function openEditCharacter(ch) {
   Object.assign(charForm, { name: ch.name, role: ch.role, trait: ch.trait, style: ch.style, voice: ch.voice || '', portrait_engine: ch.portrait_engine || 'krea2', sheet_engine: ch.sheet_engine || 'moss' })
+  Object.assign(charBodyForm, bodyProfileForm(ch))
+  charBodyEvidence.value = ''
   // 加载 LumxAI 风格档案字段
   Object.assign(charProfileForm, {
     gender: ch.gender || '',
@@ -3622,14 +3650,30 @@ async function saveCurrentCharacterTab() {
   if (charProfileTab.value === 'basic' || editingCharacter.value === 'new') return saveCharacter()
   return saveCharacterProfile()
 }
+function suggestCharacterBody() {
+  const ch = editingCharacter.value && editingCharacter.value !== 'new' ? editingCharacter.value : {}
+  const { suggestion, evidence } = suggestBodyProfileFromText(charForm.trait, ch.appearance, charProfileForm.appearance)
+  const found = Object.keys(suggestion)
+  if (!found.length) {
+    charBodyEvidence.value = ''
+    toast.show('外貌描述里没有可推测的身高/体型/年龄，请手动填写')
+    return
+  }
+  Object.assign(charBodyForm, suggestion)
+  charBodyEvidence.value = found.map(key => `「${evidence[key]}」`).join('、')
+}
 async function saveCharacter() {
   if (!charForm.name.trim()) return
+  const body = bodyProfilePayload(charBodyForm)
+  if (body.error) { toast.show(body.error); return }
   busy.value = true
   try {
     if (editingCharacter.value === 'new') {
-      await api.createCharacter(id(), { ...charForm })
+      await api.createCharacter(id(), { ...charForm, ...body.payload })
     } else {
       await api.updateCharacter(id(), editingCharacter.value.id, { ...charForm })
+      const before = bodyProfilePayload(bodyProfileForm(editingCharacter.value)).payload
+      if (JSON.stringify(before) !== JSON.stringify(body.payload)) await api.updateCharacterBodyProfile(id(), editingCharacter.value.id, body.payload)
     }
     editingCharacter.value = null
     await load()
@@ -4785,7 +4829,8 @@ function openEditProject() {
     episodes: project.value.episodes || 0,
     aspect_ratio: project.value.aspect_ratio || '16:9',
     narrator_voice_gender: project.value.narrator_voice_gender || '',
-    narrator_voice_description: project.value.narrator_voice_description || ''
+    narrator_voice_description: project.value.narrator_voice_description || '',
+    body_proportion: project.value.body_proportion || ''
   })
 }
 
@@ -4793,7 +4838,13 @@ async function saveProject() {
   savingProject.value = true
   projectError.value = ''
   try {
-    const { data } = await api.updateProject(id(), projectForm)
+    const { body_proportion: bodyProportion, ...fields } = projectForm
+    const proportionChanged = bodyProportion !== (project.value.body_proportion || '')
+    const { data } = await api.updateProject(id(), fields)
+    if (proportionChanged) {
+      await api.updateProjectBodyProportion(id(), bodyProportion)
+      data.body_proportion = bodyProportion
+    }
     project.value = data
     editingProject.value = false
   } catch (e) {

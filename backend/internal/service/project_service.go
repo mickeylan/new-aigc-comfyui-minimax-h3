@@ -121,6 +121,11 @@ func (s *ProjectService) CreateProject(p models.Project) (*models.Project, error
 	if p.SourceType == "" {
 		p.SourceType = models.ProjectSourceOutline // 默认梗概项目
 	}
+	proportion, err := normalizeBodyProportion(p.BodyProportion)
+	if err != nil {
+		return nil, err
+	}
+	p.BodyProportion = proportion
 	if err := s.db.Create(&p).Error; err != nil {
 		if p.CreateToken != nil {
 			var existing models.Project
@@ -6874,6 +6879,11 @@ func (s *ProjectService) CreateCharacter(ch models.Character) (*models.Character
 	ch.PortraitEngine, _ = normalizeAssetImageEngine(ch.PortraitEngine)
 	ch.SheetEngine, _ = normalizeSheetImageEngine(ch.SheetEngine)
 	ch.Portrait = "" // 新建无标准像
+	body, err := normalizeCharacterBodyProfile(characterBodyProfileOf(ch))
+	if err != nil {
+		return nil, err
+	}
+	ch.BodyHeight, ch.BodyBuild, ch.BodyAgeGroup, ch.BodyProportion = body.Height, body.Build, body.AgeGroup, body.Proportion
 	if err := s.db.Create(&ch).Error; err != nil {
 		return nil, fmt.Errorf("角色名已存在或创建失败: %w", err)
 	}
