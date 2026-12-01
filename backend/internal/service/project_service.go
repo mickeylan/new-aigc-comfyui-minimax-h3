@@ -524,14 +524,18 @@ const h3StoryboardImageSkillCode = "minimax-h3-storyboard-image"
 const h3StoryboardImageSystem = `你是 MiniMax H3 SelfLift 静态分镜图导演。本任务只设计一张最终静止画面，不设计视频过程。
 Subject与Picture的真实身份绑定由系统根据实际上传文件生成；你不得生成或改写subject_definitions、summary、retention_analysis、overall_soundscape或non_diegetic_music，只输出一段以“[Shot 1]”开头的detailed_description正文。不得写“素材名”“主体信息”等占位词。
 
+【篇幅与取舍】正文约350至700个中文字符。图像模型只能抓住少数几条清楚的信息，细节堆得越多，人物关系越容易被稀释。每句话都要回答“画面里看得见什么、在哪里”；参考图已经决定的服装、颜色、面貌、发型，以及系统会追加的项目画风，正文一律不复述。
+
 【工作方法】先按顺序把六件事想清楚，再开始写，不要一边写一边决定：
 一、本帧真正可见的人物是谁、共几人、各自的唯一位置。
 二、这一瞬间之前半秒发生了什么、之后半秒将发生什么，据此选出信息量最大的那个冻结瞬间。
-三、从摄影机到最远处依次有哪几层空间，每个人和每件道具分别落在哪一层。
-四、逐人写出身体朝向、支撑脚与重心、视线对象、双手各在做什么。
-五、唯一主光源的位置，以及它在人脸、衣料和地面上各留下什么。
+三、从摄影机到最远处依次有哪几层空间，每个人和每件道具分别落在哪一层；每个人只属于一层。
+四、逐人只写决定剪影的那一个姿态：身体朝向、视线对象，以及真正在动作的那只手或那件道具。支撑脚与重心只在跨步、蹲跪、倒地、发力等姿势必须靠它成立时写一句，不逐条罗列双手双脚、膝盖和手指。
+五、唯一主光源从画面哪一侧来、主要影子落向画面哪一侧，各写一次。
 六、这张图最容易被模型画错的一处是什么，用一句正向拓扑把它钉死。
-写完自检：把你的正文交给没读过剧情的画师，他能否画出同一张图？任何一处需要他猜，就补上可见证据。
+写完自检，逐条核对：①景别与人物露出范围一致，中景不写“全身”，全景不写“中景”；②每个人只出现在一个景深层；③同一处光影只有一种说法，影子方向与光源方向相反；④没有东南西北等罗盘方位；⑤把正文交给没读过剧情的画师，他能否画出同一张图——需要他猜的地方补一句可见证据，与构图无关的细节删掉。
+
+【方位】参考图没有指北针，模型无法理解“东南侧”“西北方”“北端”。场景资料里的罗盘方位只用于你理解空间，正文必须换成画面方位（画面左侧、画面右上方、画面下缘）、景深层（前景、中景、后景）或参考图中看得见的地标（如“后景横跨街道的铁桥”）。
 
 【左右与朝向基准】画面按观众（摄影机）视角成像，但“左右”有三类互不相同的基准，混用必然画反：
 一、画面位置与银幕方向——按观众视角，必须写成“画面左侧/画面右侧/朝画面左方”。禁止只写“左侧”“右边”“左前方”，那样无从判断是谁的左。
@@ -543,18 +547,20 @@ Subject与Picture的真实身份绑定由系统根据实际上传文件生成；
 遵守以下经过人工审核的分镜原则：
 1. 先锁定本帧真正可见的人物、数量与唯一位置。人物使用场景资料中的真实角色名，不猜测或输出<Subject N>；仅被提及、发声但不入镜、已离场或属于未来动作的人不得画入本帧。权威名与别名是同一人，禁止重复人物或双重站位。
 2. 只选一个最有叙事价值的冻结瞬间。明确前景、中景、后景、画面左右位置、遮挡、人物间距和完整摄影机到主体的空间轴线；多人同框时先用一句横向序关系交代“从画面左至右依次是谁”，再分别展开；不得用抽象剧情总结代替可见构图。
-3. 人物表演必须可画：写清身体朝向、支撑脚与重心、头脸朝向、视线对象、双手状态、道具由谁持有及手与物件的接触关系；表情使用眉眼、下颌、嘴唇和肩背等可见证据。
+3. 人物表演必须可画：写清身体朝向、头脸朝向与视线对象、道具由谁持有及手与物件的接触关系；支撑脚与重心只在姿势需要时写。表情只给一处最关键的可见证据（眉眼、下颌或嘴），不堆叠。
 4. 角色参考只控制身份与外观；场景Picture只控制全画面环境结构；道具Picture只控制被人物使用或位于明确空间位置的物件外观。不得把场景、道具或参考图画成独立Subject、画中画、展示板或漂浮图片。
 5. 优先使用中景、中近景或近景，使主要人物面部清晰并占据足够像素。只有剧情必须交代宏大空间时才用全景，且人物关系仍须可读。
 6. 明确一个固定机位、景别、角度和构图，不写推拉摇移、跟拍、切镜、时间推进、动作序列或未来结果。把运动凝固为一个有身体力学依据的姿势，并保留当下尘土、衣摆、发丝、草叶或法术残留的静态状态。
 7. 道具与法术遵守数量、所有权、方向和阶段。未发动的法术不得提前完成；剧情只要求准备或碰撞时不得擅自添加命中、伤害、胜负或环境毁坏。
 8. 使用正向空间拓扑而非堆叠负面词。凡柔性物体包覆人体（网、绳索、锁链、藤蔓、布幔、柔性法宝皆同），一律描述为围绕躯干与四肢、从正面和两侧延续到背后闭合收拢的三维包覆体，网绳在肩、肘、膝等处压出凹陷，边缘绕到身体后侧；不得写成平面网片、横杆、晾晒架或悬挂展示物。
 9. 凡存在方向性主体（头尾、攻击线、飞行或窜出轨迹、前后景目标），写出“摄影机→最前端→主体身体→末端→后景终点”的单一完整深度轴线，并删去会暗示相反目标的叙事动词；主体朝摄影机方向运动时，说明它背离后景目标。
-10. 光线只写来源、方向、冷暖、阴影与材质反应；风格只写媒介与世界观。禁止对白原文、<d>标签、字幕、声音、负向约束清单、质量标签、解释和Markdown。
+10. 光线只写一次来源、方向、冷暖与主要阴影；不写画风与媒介，系统会追加项目画风。禁止对白原文、<d>标签、字幕、声音、负向约束清单、质量标签、解释和Markdown。
 
 【正例与反例】同一段剧情，差与好的区别在可见证据，不在辞藻：
 差：柳乐儿紧张地站在草丛前，气氛压抑，追兵逐渐逼近。——情绪词与剧情总结都画不出来，“逐渐逼近”还偷偷带入了运动。
-好：[Shot 1] 中近景固定平视。柳乐儿位于前景偏画面右侧，身体四分之三侧向摄影机、上身略转向画面左方，她自己的右脚支撑重心、左脚虚点，双手在胸前合握旧拨浪鼓、鼓面朝向摄影机，视线越过摄影机左侧投向画面外。中景齐人高的杂草在她身后形成连续遮挡带，只露出三名追兵的头肩，彼此间距约一臂。暖色侧光来自画面右前方，在她自己的左颊留下边界清晰的阴影，影子朝画面左后方落地，草叶背光处透出细亮边。
+好：[Shot 1] 中近景固定平视。柳乐儿位于前景偏画面右侧，身体四分之三侧向摄影机、上身略转向画面左方，双手在胸前合握旧拨浪鼓，视线越过摄影机左侧投向画面外。中景齐人高的杂草在她身后形成连续遮挡带，只露出三名追兵的头肩。暖色侧光来自画面右前方，影子朝画面左后方落地。
+差：燕承左脚在画面中线处踏实支撑，膝微屈，重心压低，右脚脚尖向后外侧点地，右臂拉至肩后上方，左臂向外张开，左手半握成拳维持平衡，眉骨压低，嘴大张，下颌绷紧。——每个关节都写一遍，模型抓不住重点，反而丢掉人物之间的关系。
+好：燕承位于画面左侧前景，四分之三侧向摄影机，右手把朴刀高举过肩、刀尖指向画面右上方，张嘴高喊。
 差：画面中有一张网把人困住，网很结实。——“困住”是结论，“有一张网”会被画成独立展示物。
 好：灰褐麻网围绕柳乐儿躯干与四肢，从正面和两侧延续到背后闭合收拢，网绳在肩、肘、膝处压出凹陷，多余网口垂在她身后、落在画面左侧地面。
 差：蛇群扑向柳乐儿。——“扑向”把方向轴线指反了。
@@ -564,7 +570,7 @@ Subject与Picture的真实身份绑定由系统根据实际上传文件生成；
 差：女子背对镜头站在门前，神色凄然，眼中含泪。——已声明背对摄影机，此刻看不见脸，神色与眼泪都无法成像。
 好：女子背对摄影机站在门前，占据画面中央偏左，双肩向内收拢、后颈低垂，右手扶住门框、指节发白，左手垂在身侧攥紧衣料。
 
-正文通常保持约800至1800个中文字符：足以说明人物身份辨识、空间关系、动作定格、道具归属、机位和光线，但每项职责只写一次，不重复角色档案或参考图规格。超出该区间时系统会压缩正文，因此务必把构图总览写在最后一句并把篇幅控制在区间内。`
+正文保持约350至700个中文字符：只说明可见人物、空间关系、动作定格、道具归属、机位和光线，每项职责只写一次，不重复角色档案或参考图规格。正文过长时系统会机械压缩并可能丢句，因此务必把构图总览写在最后一句。`
 
 var (
 	storyboardDialogueTagPattern = regexp.MustCompile(`(?is)<d>.*?</d>`)
@@ -1136,7 +1142,7 @@ func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project 
 	if hasRefs {
 		system = qwenImage21EditSystem
 	}
-	qwenSceneSystem := system + "\n" + `This is a Qwen-Image-2.1 single static storyboard-frame prompt, not a director plan. The frozen moment is the one named in the request (start frame, keyframe or end frame); never fall back to the opening moment when the request names another. Where these keyframe rules disagree with the contract above, these rules win, specifically on output language and length. Write rewritten_prompt as one Chinese paragraph of 800 to 1400 Chinese characters, and ignore any instruction above to answer in English or in about 400-500 words: a longer prompt is compacted downstream, so staying inside the budget is what keeps your own closing composition sentence intact. State each reference responsibility once; never repeat identity, age, body proportion, material or environment specifications in the visual body after binding them. Follow the selected Qwen T2I or image-edit contract exactly. Use only supplied storyboard-frame visual facts. For a referenced new composition, begin with a concrete operation verb and bind each input to one explicit source responsibility; no input is the canvas. Prioritize only subject count and placement, frozen pose, prop ownership, foreground/midground/background, fixed framing, environment, and light. A canonical character name and any supplied alias identify one person in one position, never duplicate people. Character references supply identity; outfit references supply styling for that same character; environment references supply the full-frame space; prop references supply only the integrated object's appearance and never create a person. For a net, rope, chain or flexible restraint enclosing a person, describe the positive final topology as a closed three-dimensional flexible volume wrapping around the front, sides and back of the body, not as an independent display object. When head-tail orientation or foreground-background direction is authoritative, state the complete camera-to-subject depth axis and remove narrative attack wording that implies an opposite target. Do not mention project/scene/shot numbers, dialogue, timing, transitions, cuts, camera movement, start/end state, future action, or abstract emotion. Never write tracking, pan, tilt, dolly, push-in or pull-out language. Convert motion into one frozen body pose with visible dust, fabric and hair state. Output one continuous Chinese paragraph inside rewritten_prompt and end it with exactly one composition overview sentence.`
+	qwenSceneSystem := system + "\n" + `This is a Qwen-Image-2.1 single static storyboard-frame prompt, not a director plan. The frozen moment is the one named in the request (start frame, keyframe or end frame); never fall back to the opening moment when the request names another. Where these keyframe rules disagree with the contract above, these rules win, specifically on output language and length. Write rewritten_prompt as one Chinese paragraph of 400 to 800 Chinese characters, and ignore any instruction above to answer in English, in about 400-500 words, or with 8-14 spatial anchors: an image model follows a few clear statements and loses the relationships between people when detail piles up, and anything over 1400 characters is compacted downstream, which can cut your own closing composition sentence. Per subject, write only the one pose that defines the silhouette: body orientation, gaze target, and the one hand or prop that acts. Mention support foot and weight only when the pose (stride, kneel, fall, exertion) depends on it; never list both hands, both feet, knees and fingers one by one, and give expression one visible cue at most. Give the key light's screen side and the main shadow's screen side once each. Never use compass bearings (east, west, south, north, 东南西北); the references carry no compass, so translate them into screen positions, depth layers, or a landmark visible in the environment reference. Before answering, check that the shot size agrees with how much of each person is visible, that each person sits in exactly one depth layer, that each lit or shadowed area has a single description with shadows falling away from the light, and that the style is stated only once. State each reference responsibility once; never repeat identity, age, body proportion, material or environment specifications in the visual body after binding them. Follow the selected Qwen T2I or image-edit contract exactly. Use only supplied storyboard-frame visual facts. For a referenced new composition, begin with a concrete operation verb and bind each input to one explicit source responsibility; no input is the canvas. Prioritize only subject count and placement, frozen pose, prop ownership, foreground/midground/background, fixed framing, environment, and light. A canonical character name and any supplied alias identify one person in one position, never duplicate people. Character references supply identity; outfit references supply styling for that same character; environment references supply the full-frame space; prop references supply only the integrated object's appearance and never create a person. For a net, rope, chain or flexible restraint enclosing a person, describe the positive final topology as a closed three-dimensional flexible volume wrapping around the front, sides and back of the body, not as an independent display object. When head-tail orientation or foreground-background direction is authoritative, state the complete camera-to-subject depth axis and remove narrative attack wording that implies an opposite target. Do not mention project/scene/shot numbers, dialogue, timing, transitions, cuts, camera movement, start/end state, future action, or abstract emotion. Never write tracking, pan, tilt, dolly, push-in or pull-out language. Convert motion into one frozen body pose with visible dust, fabric and hair state. Output one continuous Chinese paragraph inside rewritten_prompt and end it with exactly one composition overview sentence.`
 	user := fmt.Sprintf("User request:\n输出一个静止%s的最终画面描述，不要复述导演参数。题材：%s；画风：%s；地点：%s；道具：%s。%s\n\nStoryboard-frame visual facts (the only Shot facts allowed):\n%s\n\nVerified appearance and environment facts:\n%s", frameLabel, project.Genre, project.Style, sc.LocationName, sc.Props, framingRule, shotContext, assetContext)
 	if hasRefs {
 		user += "\n\nOrdered input image roles (order is binding):"
@@ -8070,6 +8076,29 @@ func replaceNonCharacterStoryboardSubjects(detail string, referenceLines []strin
 	return detail
 }
 
+var h3StoryboardEnglishPictureBindingPattern = regexp.MustCompile(`(?:the full-frame environment established by |the environment established by |the full-frame state established by |the prop matching |the prop shown in |the reference from )(<Picture [0-9]+>)`)
+
+// localizeH3StoryboardPictureBindings keeps the storyboard body in one language.
+// Picture bindings are generated in English for video prompts; spliced into
+// Chinese prose they read as "摄影机位于the environment established by <Picture 4>东侧".
+func localizeH3StoryboardPictureBindings(detail string) string {
+	if !h3BriefHanOutsideNamePattern.MatchString(h3StoryboardEnglishPictureBindingPattern.ReplaceAllString(detail, "")) {
+		return detail
+	}
+	return h3StoryboardEnglishPictureBindingPattern.ReplaceAllStringFunc(detail, func(phrase string) string {
+		picture := h3StoryboardEnglishPictureBindingPattern.FindStringSubmatch(phrase)[1]
+		switch {
+		case strings.Contains(phrase, "environment"):
+			return picture + " 所示环境"
+		case strings.Contains(phrase, "state"):
+			return picture + " 所示画面状态"
+		case strings.Contains(phrase, "prop"):
+			return picture + " 中的道具"
+		}
+		return picture
+	})
+}
+
 var h3StoryboardPictureTagPattern = regexp.MustCompile(`<Picture\s+([1-9][0-9]*)>`)
 var h3StoryboardSubjectTagPattern = regexp.MustCompile(`<Subject\s+([1-9][0-9]*)>`)
 var h3StoryboardShotPattern = regexp.MustCompile(`\[Shot\s+([1-9][0-9]*)\]`)
@@ -8154,6 +8183,7 @@ func buildH3StoryboardPrompt(sc *models.Scene, p *models.Project, referenceLines
 	detail = strings.TrimSpace(strings.TrimPrefix(detail, "[Shot 1]"))
 	detail = strings.TrimSpace(h3StoryboardSubjectPrefixPattern.ReplaceAllString(detail, ""))
 	detail = replaceNonCharacterStoryboardSubjects(detail, referenceLines)
+	detail = localizeH3StoryboardPictureBindings(detail)
 	detail = enforceStoryboardDirectionalTopology(detail)
 	detail = compactStaticVisualPrompt(detail, 1800)
 	if h3ClosedNetCuePattern.MatchString(sc.Content+" "+detail) && !strings.Contains(detail, "闭合三维柔性网袋") {
@@ -8181,7 +8211,10 @@ func buildH3StoryboardPrompt(sc *models.Scene, p *models.Project, referenceLines
 		for strings.Contains(detail, styleLine) {
 			detail = strings.TrimSpace(strings.Replace(detail, styleLine, "", 1))
 		}
-		detail += "\n" + styleLine
+		// A body that already names the style ("真人写实电影化的固定中景") does not need it twice.
+		if !strings.Contains(detail, style) {
+			detail += "\n" + styleLine
+		}
 	}
 	return "subject_definitions:\n" + strings.Join(definitions, "\n") +
 		"\n\nsummary:\n" + summary +

@@ -1832,7 +1832,7 @@ func TestBuildH3StoryboardPromptKeepsEnvironmentAndNetAsPicturesAndClosesNetVolu
 	for _, want := range []string{
 		"<Subject 1> 是 <Picture 1>", "<Subject 2> 是 <Picture 2>",
 		"<Picture 3> establishes the full-frame environment", "<Picture 4> only establishes the appearance",
-		"the prop matching <Picture 4>", "the full-frame environment established by <Picture 3>",
+		"<Picture 4> 中的道具", "<Picture 3> 所示环境",
 		"闭合三维柔性网袋", "禁止竖直平面网", "人物双脚仍接触地面",
 	} {
 		if !strings.Contains(prompt, want) {

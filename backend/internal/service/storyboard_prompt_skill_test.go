@@ -19,8 +19,10 @@ func TestReviewedStoryboardPromptSkillsAreCuratedAndVersioned(t *testing.T) {
 		version int
 		phrases []string
 	}{
-		{h3StoryboardImageSkillCode, 3, []string{
-			"真正可见的人物", "支撑脚与重心", "道具由谁持有", "正向空间拓扑", "800至1800",
+		{h3StoryboardImageSkillCode, 4, []string{
+			"真正可见的人物", "支撑脚与重心", "道具由谁持有", "正向空间拓扑", "350至700",
+			// v4 trims verbosity, bans compass bearings and self-checks framing, depth and light.
+			"【篇幅与取舍】", "【方位】", "没有东南西北", "每个人只出现在一个景深层",
 			// v2 turns the prohibition list into a working method with graded examples.
 			"【工作方法】", "写完自检", "【正例与反例】",
 			// v3 declares the three frames of reference for left/right and orientation.
@@ -216,7 +218,9 @@ func TestQwenSceneKeyframeContractFixesOneLanguageAndOneLengthBudget(t *testing.
 	// to match the downstream compaction cap of 1400 runes.
 	for _, want := range []string{
 		"these rules win",
-		"one Chinese paragraph of 800 to 1400 Chinese characters",
+		"one Chinese paragraph of 400 to 800 Chinese characters",
+		"never list both hands, both feet",
+		"Never use compass bearings",
 		"Output one continuous Chinese paragraph inside rewritten_prompt",
 	} {
 		if !strings.Contains(provider.system, want) {
