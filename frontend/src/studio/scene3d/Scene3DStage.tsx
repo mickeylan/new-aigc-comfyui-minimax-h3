@@ -35,6 +35,13 @@ import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { findTemplateId } from "../host/template-cache.js";
 import { FKHelper } from "./posing/FKHelper.js";
+import { HumanIKHelper } from "./humans/ikHandles";
+import HumanPosePanel, { bodyPartLabels, limbLabels } from "./humans/HumanPosePanel";
+import { resolveHumanRig } from "./humans/humanRig";
+import { bakeBodyProfile } from "./humans/humanBody";
+import { castSummary, fetchCastProfiles, type CastProfile } from "./humans/castProfiles";
+import { clayCastMaterials, type ClayCast } from "./humans/clayPalette";
+import { applyContact, applyHandPreset, applyPairPreset, applySinglePreset, handPosePresets, hasFingers, lookAt as lookAtPose, mirrorPose, pairPosePresets, singlePosePresets, type BodyPart, type HandPoseId, type Limb, type PairPoseId, type SinglePoseId } from "./humans/humanPose";
 import { PreviewPlayhead, PREVIEW_FPS, previewFrameCount, previewFrameTime } from './previewPlayhead';
 import { assertScriptShotApplicationSafe } from './scriptShotSampler';
 import { captureScriptPerformanceContext } from './scriptPerformance';
@@ -872,6 +879,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   const skyboxTextureRef = useRef<THREE.Texture | null>(null);
   const skyboxSourceRef = useRef<string | null>(null);
   const fkRef = useRef<FKHelper | null>(null);
+  const ikRef = useRef<HumanIKHelper | null>(null);
   const sparkRef = useRef<ReturnType<typeof createSplatRenderer> | null>(null);
   // 初始化 effect 只跑一次，细节档位要读 ref 才能拿到最新值；改档位时直接改
   // SparkRenderer 实例上的 lodSplatCount，不用重建渲染器。（用常量初值，
@@ -991,6 +999,9 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   const [posing, setPosing] = useState(false);
   const [posingBones, setPosingBones] = useState(0);
   const [activeBone, setActiveBone] = useState<string | null>(null);
+  // 人体工具（IK 手柄/预设/双人）：仅对可识别为人体骨架的模型开启。
+  const [humanTools, setHumanTools] = useState(false);
+  const [feetPinned, setFeetPinned] = useState(false);
   // 选中对象是否有骨骼（决定「骨骼摆姿」入口是否可用）。
   const [selectedHasSkeleton, setSelectedHasSkeleton] = useState(false);
   // 动作目录（Toonflow CC0）：按需懒加载，避免把 1.2 MB 动作数据静态塞进主视口包。
@@ -1107,8 +1118,11 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (fk) {
       if (entry && skeleton && posingRef.current) {
         setPosingBones(fk.setTarget(entry.object) ? fk.boneCount : 0);
+        const human = ikRef.current?.setTarget(entry.object) ?? false;
+        setHumanTools(human); setFeetPinned(false);
       } else {
         fk.clear();
+        ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false);
         setPosingBones(0);
         setActiveBone(null);
       }
@@ -1156,11 +1170,12 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   }, []);
 
   const addObject = useCallback(
-    (object: THREE.Object3D, name: string, dropPoint?: THREE.Vector3 | null) => {
+    (object: THREE.Object3D, name: string, dropPoint?: THREE.Vector3 | null, options?: { trueScale?: boolean }) => {
       const scene = sceneRef.current;
       if (!scene) return;
       stopAnimation();
-      normalizeObject(object);
+      // 标准人体按真实米制尺寸放入（身高要准）；其它外部模型仍统一缩到 2 米见方。
+      if (!options?.trueScale) normalizeObject(object);
       const group = new THREE.Group();
       group.name = name;
       group.add(object);
@@ -1264,6 +1279,21 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       onBoneSelected: (boneName) => setActiveBone(boneName),
     });
     fkRef.current = fk;
+    // 人体 IK 手柄：拖动前记历史检查点，松手后收集；拖动中让 FK 红球跟随。
+    const ik = new HumanIKHelper({
+      camera,
+      domElement: renderer.domElement,
+      scene,
+      onDragChange: (dragging) => {
+        controls.enabled = !dragging;
+        if (dragging) historyRef.current.checkpoint(objectsRef.current);
+        else historyRef.current.collect(objectsRef.current);
+      },
+      onChange: () => fk.refresh(),
+    });
+    ikRef.current = ik;
+    // 手柄只在相机变化时重算屏幕大小（不进帧循环）。
+    controls.addEventListener("change", () => ik.updateCameraScale());
 
     // 点击选骨：拖动超过阈值算转相机，不当作点选，避免摆姿势时误切骨。
     // 落点微调：按在 A/B/途经点的圆盘上就是拖它，期间锁住轨道控制（否则拖点顺手转视角）。
@@ -1381,7 +1411,11 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         return;
       }
       const ndc = ndcOf(event)?.ndc;
-      if (ndc) setActiveBone(fk.handleClick(ndc));
+      if (!ndc) return;
+      // 先试 IK 手柄：点中就收起 FK 旋转 gizmo，两个 gizmo 不同时出现。
+      const handle = ik.handleClick(ndc);
+      if (handle) { fk.release(); setActiveBone(`IK·${handle}`); return; }
+      setActiveBone(fk.handleClick(ndc));
     };
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointermove", onPointerMove);
@@ -1504,6 +1538,8 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       renderer.domElement.removeEventListener("pointercancel", onPointerUp);
       fk.dispose();
       fkRef.current = null;
+      ik.dispose();
+      ikRef.current = null;
       // 卸载时把视频平面的解码与全景纹理一起收掉，否则离开页面后仍在后台跑。
       sceneEpochRef.current++;
       weatherEffectsRef.current?.dispose(); weatherEffectsRef.current = null;
@@ -1625,7 +1661,9 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     const epoch = sceneEpochRef.current;
     try {
       const extension = file.name.split(".").pop()?.toLowerCase();
-      if (extension === "obj") {
+      if (extension === "vrm") {
+        await placeVrm(await file.arrayBuffer(), epoch);
+      } else if (extension === "obj") {
         const text = await file.text();
         const parsed = new OBJLoader().parse(text);
         if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object: parsed }); return; }
@@ -1642,6 +1680,34 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     } finally {
       operation.finish(); setBusy(null);
     }
+  };
+
+  // 标准人体（MPFB CC0）：点选时才拉取 GLB，按真实尺寸放入；体型由「套用体型」再烘焙。
+  const addStandardHuman = async (id: import('./humans/standardHumans').StandardHumanId) => {
+    const operation = operationsRef.current.start("正在载入标准人体…");
+    setError(null);
+    setBusy("正在载入标准人体…");
+    const epoch = sceneEpochRef.current;
+    try {
+      const { loadStandardHuman } = await import('./humans/standardHumans');
+      const object = await loadStandardHuman(id);
+      if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object }); return; }
+      addObject(object, object.name, null, { trueScale: true });
+      setStatus(`已放入${object.name}（约 ${new THREE.Box3().setFromObject(object).getSize(new THREE.Vector3()).y.toFixed(2)} 米）；进入骨骼摆姿可套用角色体型、手型与双人预设`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      operation.finish(); setBusy(null);
+    }
+  };
+
+  // 用户自备的 VRM 人物：解析器按需加载；按真实尺寸放入，状态栏照录文件自带的许可信息。
+  const placeVrm = async (buffer: ArrayBuffer, epoch: number, dropPoint?: THREE.Vector3 | null) => {
+    const { parseVrm, vrmLicenseNote } = await import('./humans/vrmImport');
+    const { scene: object, meta } = await parseVrm(buffer);
+    if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object }); return; }
+    addObject(object, object.name, dropPoint, { trueScale: true });
+    setStatus(`已放入 VRM 人物「${object.name}」。${vrmLicenseNote(meta)}`);
   };
 
   const loadUrl = async (url: string, name: string) => {
@@ -1694,7 +1760,12 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       const commit = (object: THREE.Object3D) => { if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object }); return; } return addObject(object, asset.name, dropPoint); };
       try {
         const url = assetUrl(asset.path);
-        if (kind === "splat") {
+        if (kind === "vrm") {
+          const response = await fetch(url);
+          if (!response.ok) throw new Error(`读取素材失败（HTTP ${response.status}）`);
+          await placeVrm(await response.arrayBuffer(), epoch, dropPoint);
+          return;
+        } else if (kind === "splat") {
           // 泼溅不能走 GLTFLoader（.spz 不是 glTF）；贴地与归一化仍由 addObject 统一做。
           await loadSplatUrl(url, asset.name, dropPoint);
         } else if (kind === "obj") {
@@ -2414,7 +2485,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (followMoverEntry && moveAnimationIndex >= 0 && !clip) { setError('移动对象的动作片段已变化，请重新选择'); return; }
     let preview: AnimationPreview | null = null;
     if (clip && followMoverEntry) {
-      fkRef.current?.clear(); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
       transformRef.current?.detach();
       try {
         const pose = serializeBonePose(followMoverEntry.object);
@@ -2625,7 +2696,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     try {
       if (!scrubRef.current) {
         stopAnimation();
-        fkRef.current?.clear(); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+        fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
         const mover = scrubPath ? scrubMover : undefined;
         const clip = mover?.object.animations[moveAnimationIndex];
         if (mover && moveAnimationIndex >= 0 && !clip) throw new Error('移动对象的动作片段已变化，请重新选择');
@@ -2892,6 +2963,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       posingRef.current = false;
       setPosing(false);
       fk.clear();
+      ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false);
       setPosingBones(0);
       setActiveBone(null);
       transformRef.current?.attach(entry.object);
@@ -2906,10 +2978,110 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     setPosing(true);
     setPosingBones(fk.boneCount);
     setActiveBone(null);
+    const human = ikRef.current?.setTarget(entry.object) ?? false;
+    setHumanTools(human); setFeetPinned(false);
     // 整体 gizmo 与骨骼 gizmo 同时出现会互相遮挡，摆姿时先收起来。
     transformRef.current?.detach();
-    setStatus(`骨骼摆姿已开启，点红球选骨（共 ${fk.boneCount} 根）`);
+    setStatus(`骨骼摆姿已开启，点红球选骨（共 ${fk.boneCount} 根）${human ? "；绿球拖手脚、黄球拖髋部（IK）" : "；未识别为人体骨架，人体工具不可用"}`);
   }, []);
+
+  // 人体工具统一入口：先记撤销检查点，改完骨骼后刷新 FK 红球与 IK 手柄。
+  const editHuman = useCallback((label: string, edit: (rig: NonNullable<ReturnType<typeof resolveHumanRig>>, entry: SceneObjectEntry) => string | void) => {
+    stopAnimation();
+    const entry = objectsRef.current.find((item) => item.id === selectedIdRef.current);
+    const rig = entry && !entry.locked && entry.object.visible ? resolveHumanRig(entry.object) : null;
+    if (!entry || !rig) { setError("当前对象不是可识别的人体骨架"); return; }
+    historyRef.current.checkpoint(objectsRef.current);
+    try {
+      const note = edit(rig, entry);
+      setStatus(note ? `${label}：${note}` : `已${label}（可撤销；请再手动修正）`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    historyRef.current.collect(objectsRef.current);
+    fkRef.current?.refresh();
+    ikRef.current?.refresh();
+  }, []);
+  const humanPartner = useCallback((partnerId: string) => {
+    const entry = objectsRef.current.find((item) => item.id === partnerId);
+    const rig = entry && entry.object.visible ? resolveHumanRig(entry.object) : null;
+    if (!entry || !rig) throw new Error("搭档已不存在或不是可识别的人体");
+    if (entry.locked) throw new Error(`搭档「${entry.name}」已锁定，未修改`);
+    return { entry, rig };
+  }, []);
+  // 手动放置的人物套用角色体型：不在原对象上改（历史里的旧骨位会套到新网格上），
+  // 而是换成烘焙过的副本、沿用同一 id；撤销即换回原对象。
+  const [castList, setCastList] = useState<{ projectId: number; items: CastProfile[] } | null>(null);
+  const loadCast = useCallback(async () => {
+    const projectId = studioContext?.projectId;
+    if (!projectId) { setError("当前场景未关联项目，读不到角色体型（请从项目场景进入 3D 编辑）"); return; }
+    try {
+      const items = await fetchCastProfiles(projectId, { method: "GET" });
+      setCastList({ projectId, items });
+      setStatus(`已读取 ${items.length} 个角色的体型（只读项目资料）`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }, [studioContext?.projectId]);
+  const applyCastToSelected = useCallback((name: string) => {
+    stopAnimation();
+    const entry = objectsRef.current.find((item) => item.id === selectedIdRef.current);
+    const profile = castList?.items.find((item) => item.name === name);
+    if (!entry || entry.locked || !entry.object.visible || !profile) return;
+    if (entry.object.userData.bodyProfile) { setError("该人物已应用过体型；要换体型请重新放置人物"); return; }
+    let copy: SceneObjectEntry;
+    try {
+      const resources = saveAnimationClips(entry.object);
+      const object = duplicateMesh(entry.object);
+      object.animations = restoreAnimationClips(object, resources);
+      object.position.copy(entry.object.position); object.quaternion.copy(entry.object.quaternion); object.scale.copy(entry.object.scale);
+      object.updateMatrixWorld(true);
+      bakeBodyProfile(object, profile.profile);
+      object.userData.bodyProfile.character = profile.name;
+      copy = { ...entry, object, bonePose: null, initialBonePose: serializeBonePose(object) };
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return; }
+    historyRef.current.checkpoint(objectsRef.current);
+    sceneRef.current?.remove(entry.object);
+    sceneRef.current?.add(copy.object);
+    objectsRef.current = objectsRef.current.map((item) => (item === entry ? copy : item));
+    historyRef.current.collect(objectsRef.current);
+    syncObjects(); selectObject(copy.id);
+    setStatus(`已为「${entry.name}」套用角色「${profile.name}」的体型（${castSummary(profile)}），姿势已回到初始；可撤销`);
+  }, [castList, syncObjects, selectObject]);
+  // 导演摆的简易人物换成标准人体：沿用同一 id、位置朝向、角色绑定与体型，姿势按规范骨名迁移；撤销即换回。
+  // 导演表演动作是按简易人物骨架写的，不迁移；当前分镜计划用到该人物时先确认。
+  const replaceWithStandard = useCallback(async (id: import('./humans/standardHumans').StandardHumanId) => {
+    stopAnimation();
+    const entry = objectsRef.current.find((item) => item.id === selectedIdRef.current);
+    if (!entry || entry.locked || !entry.object.visible) return;
+    const usedByPlan = designShotPlanRef.current?.shots.some((s) => s.motion?.targetId === entry.id || s.execution?.actors?.some((a) => a.targetId === entry.id) || s.execution?.contacts?.some((c) => c.sourceId === entry.id || c.targetId === entry.id));
+    if (usedByPlan && !window.confirm(`「${entry.name}」在当前分镜计划里有走位或表演。换成标准人体后，导演写给简易人物的骨骼动作将无法播放（位置走位不受影响）。继续？`)) return;
+    const epoch = sceneEpochRef.current;
+    setBusy("正在载入标准人体…");
+    try {
+      const [{ loadStandardHuman }, { prepareHumanSwap }] = await Promise.all([import('./humans/standardHumans'), import('./humans/humanSwap')]);
+      const object = await loadStandardHuman(id);
+      if (epoch !== sceneEpochRef.current || !sceneRef.current || !objectsRef.current.includes(entry)) { disposeSceneEntry({ id: '', name: '', object }); return; }
+      let result: ReturnType<typeof prepareHumanSwap>;
+      try { result = prepareHumanSwap(entry.object, object); } catch (cause) { disposeSceneEntry({ id: '', name: '', object }); throw cause; }
+      const label = object.name;
+      object.name = entry.name;
+      const copy: SceneObjectEntry = { ...entry, object, bonePose: null, initialBonePose: null };
+      historyRef.current.checkpoint(objectsRef.current);
+      sceneRef.current.remove(entry.object);
+      sceneRef.current.add(object);
+      objectsRef.current = objectsRef.current.map((item) => (item === entry ? copy : item));
+      historyRef.current.collect(objectsRef.current);
+      syncObjects(); selectObject(copy.id);
+      setStatus(`已把「${entry.name}」换成${label}${result.baked ? `，沿用角色「${result.character ?? "已套用"}」的体型` : ""}；迁移了 ${result.bones} 根骨的姿势，请再手动修正（可撤销）`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(null);
+    }
+  }, [syncObjects, selectObject]);
+  const reach = (residuals: number[]) => {
+    const missed = residuals.filter((value) => value > 0.03);
+    return missed.length ? `${missed.length} 处接触够不着（最远差 ${Math.max(...missed).toFixed(2)} 米），请调整站位或身高` : "接触已贴上（可撤销；未做穿模检查）";
+  };
 
   // 把当前骨姿存进对象条目，随场景一起保存。
   const saveBonePose = useCallback(() => {
@@ -3748,7 +3920,8 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       // 泼溅由 Spark 自己光栅化，逐网格换材质管不到它；混进灰度图会变成彩色噪点。
       hide(sparkRef.current);
       hide(scene.getObjectByName('__Weather__')); // Particles are atmosphere, never geometry/depth constraints.
-      const paint = (object: THREE.Object3D) => {
+      // 机位出图会在捕获期间给已绑定角色的人物临时挂上分色白模材质（userData.clayOverride）。
+      const paint = (object: THREE.Object3D, override: THREE.Material | undefined = pass === "clay" ? object.userData.clayOverride : undefined) => {
         if (isPoseEditorHelper(object)) return;
         const mesh = object as THREE.Mesh;
         if (mesh.isMesh) {
@@ -3766,9 +3939,9 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
             const alphaMaterial = referencePlaneMaterial(material, texture, entry.plane);
             alphaMaterials.push(alphaMaterial);
             mesh.material = alphaMaterial;
-          } else mesh.material = material;
+          } else mesh.material = override ?? material;
         }
-        object.children.forEach(paint);
+        object.children.forEach((child) => paint(child, override));
       };
       objectsRef.current.forEach((entry) => paint(entry.object));
       if (terrainMeshRef.current) paint(terrainMeshRef.current);
@@ -3894,7 +4067,21 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     } finally { restoreExportSample?.(); }
   }, []);
 
-  const captureLocationSnapshot = useCallback(async (mode: LocationCaptureMode, selection?: { context: SceneStudioContext; shotId: number }) => {
+  const captureLocationSnapshot = useCallback(async (mode: LocationCaptureMode, selection?: { context: SceneStudioContext; shotId: number }, clayPainter?: typeof clayCastMaterials) => {
+    // 白模里已绑定角色的人物各上一种颜色，出图面板据此写「颜色 → 角色」对照；未绑定的保持白色。
+    // captureReference 在调用内同步换材质、渲染并还原，所以调用一返回就可以摘掉临时标记。
+    const clayCapture = () => {
+      if (!clayPainter) return captureReference('clay', true);
+      const base = createReferenceMaterial('clay', { near: 0.1, far: 1 }) as THREE.MeshStandardMaterial;
+      const painted = clayPainter(objectsRef.current, base);
+      painted.byObject.forEach((material, object) => { object.userData.clayOverride = material; });
+      try {
+        return captureReference('clay', true).then((shot) => shot && { ...shot, clayCast: painted.cast, clayOverflow: painted.overflow });
+      } finally {
+        painted.byObject.forEach((_, object) => { delete object.userData.clayOverride; });
+        painted.dispose(); base.dispose();
+      }
+    };
     if (selection) {
       if (executionUnavailableRef.current) throw Error('请先停止播放并等待场景操作完成');
       stopAnimation();
@@ -3918,19 +4105,19 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       const captured = await captureStoryboardShot(plan, shot.id, {
         assertCurrent,
         sampler: () => createScriptShotSampler(plan, { camera, controls, entries: () => objectsRef.current, environment: environmentRef.current, baselines: motionBaselineRef.current, isCurrent: () => sceneEpochRef.current === epoch }),
-        capture: sampledCamera => { pose = structuredClone(sampledCamera); return mode === 'clay' ? captureReference('clay', true) : captureViewportAt(sampledCamera); },
+        capture: sampledCamera => { pose = structuredClone(sampledCamera); return mode === 'clay' ? clayCapture() : captureViewportAt(sampledCamera); },
       });
       if (!captured || !pose) throw Error('分镜取景失败');
-      return { blob: captured.blob, isCurrent, camera: { ...pose, reference_pass: mode, storyboard_source: { ...source, projectId: selection.context.projectId, sceneIdNumber: selection.context.sceneId, shotId: selection.shotId, planShotId: shot.id, sampleSeconds: shot.start } } };
+      return { blob: captured.blob, clayCast: (captured as { clayCast?: ClayCast[] }).clayCast, clayOverflow: (captured as { clayOverflow?: string[] }).clayOverflow, isCurrent, camera: { ...pose, reference_pass: mode, storyboard_source: { ...source, projectId: selection.context.projectId, sceneIdNumber: selection.context.sceneId, shotId: selection.shotId, planShotId: shot.id, sampleSeconds: shot.start } } };
     }
     const camera = cameraRef.current, controls = controlsRef.current;
     if (!camera || !controls) throw new Error('相机尚未就绪');
     const pose = { position: camera.position.toArray() as [number, number, number], target: controls.target.toArray() as [number, number, number], fov: camera.fov, frame: { aspect: frameRef.current }, sensorHeight: 24 };
     // 两条捕获路径都同步复制当前帧后才等待PNG编码，且同步还原临时材质/辅助器。
-    const pending = mode === 'clay' ? captureReference('clay', true) : captureViewportAt(pose);
+    const pending = mode === 'clay' ? clayCapture() : captureViewportAt(pose);
     const captured = await pending;
     if (!captured) throw new Error('取景失败，未产生结构参考图');
-    return { blob: captured.blob, camera: { ...pose, reference_pass: mode } };
+    return { blob: captured.blob, clayCast: (captured as { clayCast?: ClayCast[] }).clayCast, clayOverflow: (captured as { clayOverflow?: string[] }).clayOverflow, camera: { ...pose, reference_pass: mode } };
   }, [captureReference, captureViewportAt]);
 
   /**
@@ -4632,7 +4819,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (moveAnimationIndex >= 0 && !clip) { setError('移动对象的动作片段已变化，请重新选择'); return; }
     // Both local bone pose and world movement are evaluated from this one clock.
     if (clip) {
-      fkRef.current?.clear(); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
       transformRef.current?.detach();
       try {
         animationRef.current = { id: mover.id, pose: serializeBonePose(mover.object), preview: new AnimationPreview(mover.object, clip), pathClock: true };
@@ -4735,7 +4922,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (animationRef.current) { animationRef.current.preview.resume(); setAnimationState('playing'); return; }
     const clip = entry.object.animations[animationIndex];
     if (!clip) return;
-    fkRef.current?.clear(); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+    fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
     transformRef.current?.detach();
     try {
       const pose = serializeBonePose(entry.object);
@@ -4785,7 +4972,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         }}
       />
 
-      {locationGenerationOpen && <LocationGenerationPanel key={studioContext ? `${studioContext.projectId}:${studioContext.sceneId}` : 'unbound'} context={studioContext} disabled={Boolean(busy)} close={() => setLocationGenerationOpen(false)} waitForTask={waitForTask} capture={captureLocationSnapshot} captureShot={(mode, context, shotId) => captureLocationSnapshot(mode, { context, shotId })} />}
+      {locationGenerationOpen && <LocationGenerationPanel key={studioContext ? `${studioContext.projectId}:${studioContext.sceneId}` : 'unbound'} context={studioContext} disabled={Boolean(busy)} close={() => setLocationGenerationOpen(false)} waitForTask={waitForTask} capture={(mode) => captureLocationSnapshot(mode, undefined, clayCastMaterials)} captureShot={(mode, context, shotId) => captureLocationSnapshot(mode, { context, shotId }, clayCastMaterials)} />}
       <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 border-b border-white/10 bg-[#101014]/95 px-3 backdrop-blur">
         <button
           type="button"
@@ -4803,6 +4990,18 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         >
           导入模型
         </button>
+        <select
+          aria-label="放入标准人体"
+          title="按真实尺寸放入带完整骨架（含手指）的标准人体白模（MPFB/MakeHuman CC0）；身高体型在骨骼摆姿里套用角色档案"
+          className="rounded-md border border-white/10 bg-transparent px-2 py-1.5 text-sm text-white/80 hover:bg-white/10"
+          value=""
+          disabled={Boolean(busy)}
+          onChange={(event) => { const id = event.target.value; if (id === "male" || id === "female") void addStandardHuman(id); }}
+        >
+          <option value="" className="bg-[#16171c]">放入人体…</option>
+          <option value="male" className="bg-[#16171c]">标准男性</option>
+          <option value="female" className="bg-[#16171c]">标准女性</option>
+        </select>
         <details ref={aiMenuRef} className="relative">
           <summary
             className="cursor-pointer list-none rounded-md border border-sky-400/40 px-3 py-1.5 text-sm text-sky-200 marker:hidden hover:bg-sky-400/10 [&::-webkit-details-marker]:hidden"
@@ -5051,7 +5250,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         <input
           ref={fileInputRef}
           type="file"
-          accept=".glb,.gltf,.obj"
+          accept=".glb,.gltf,.obj,.vrm"
           className="hidden"
           onChange={(event) => {
             const file = event.target.files?.[0];
@@ -5508,6 +5707,11 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                     const response = await fetch(`/api/projects/${reviewed.scene.project_id}/scenes/${reviewed.scene.id}/studio-execution/source`, { method: 'GET' });
                     const value = await response.json(); if (!response.ok) throw Error(value?.error || `读取来源失败 HTTP ${response.status}`); return value;
                   },
+                  // 角色体型只读项目资料；读不到不阻塞应用，状态里如实说明人物仍是默认体型。
+                  readCast: async () => {
+                    const response = await fetch(`/api/projects/${reviewed.scene.project_id}`, { method: 'GET' });
+                    const value = await response.json(); if (!response.ok) throw Error(value?.error || `读取角色体型失败 HTTP ${response.status}`); return value;
+                  },
                   commit: batch => {
                     const before = objectsRef.current;
                     const updates = batch.updates.map(value => {
@@ -5532,7 +5736,9 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                       throw cause;
                     }
                     syncObjects(); setScriptShots(batch.shotPlan);
-                    setStatus(`已确认应用导演执行草稿：追加${batch.additions.length}对象、更新${updates.length}对象、${batch.shotPlan.shots.length}镜；${batch.shotPlan.sceneRequirements ? '已检查声明的建景几何要求，不代表全文完整还原' : '未附原文建景要求，场景忠实度未核验'}；请播放审阅并保存，未生成媒体`);
+                    const body = batch.body;
+                    const bodyNote = !body ? '' : body.error ? `角色体型未读取（${body.error}），人物为默认体型；` : `角色体型：${body.applied.length ? `已套用 ${body.applied.join('、')}` : '无可套用'}${body.skipped.length ? `，跳过 ${body.skipped.join('、')}` : ''}；`;
+                    setStatus(`已确认应用导演执行草稿：追加${batch.additions.length}对象、更新${updates.length}对象、${batch.shotPlan.shots.length}镜；${bodyNote}${batch.shotPlan.sceneRequirements ? '已检查声明的建景几何要求，不代表全文完整还原' : '未附原文建景要求，场景忠实度未核验'}；请播放审阅并保存，未生成媒体`);
                   },
                 }, requirements);
               }} onApply={(draft, entries, x, z) => {
@@ -6234,6 +6440,33 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                   初始
                 </button>
               </div>
+              {posing && humanTools && (
+                <HumanPosePanel
+                  partners={objects.filter((item) => item.id !== selectedId && item.object.visible && !item.splat && !item.mediaKind && resolveHumanRig(item.object)).map((item) => ({ id: item.id, name: item.name }))}
+                  feetPinned={feetPinned}
+                  disabled={Boolean(busy) || !!shotPlayback}
+                  cast={castList && castList.projectId === studioContext?.projectId ? castList.items.map((item) => ({ name: item.name, summary: castSummary(item) })) : null}
+                  bakedCharacter={(() => { const body = objects.find((item) => item.id === selectedId)?.object.userData.bodyProfile; return body ? String(body.character || "已套用") : null; })()}
+                  onLoadCast={() => void loadCast()}
+                  onApplyCast={applyCastToSelected}
+                  onReplaceStandard={objects.find((item) => item.id === selectedId)?.object.userData.standardHuman ? undefined : (id) => void replaceWithStandard(id)}
+                  onSingle={(id: SinglePoseId) => editHuman(`套用「${singlePosePresets[id].label}」`, (rig) => { applySinglePreset(rig, id); if (feetPinned) { ikRef.current?.setFeetPinned(false); setFeetPinned(false); } })}
+                  onHand={(() => { const selected = objects.find((item) => item.id === selectedId)?.object; const rig = selected && resolveHumanRig(selected); return rig && hasFingers(rig) ? (side: "left" | "right" | "both", id: HandPoseId) => editHuman(`${side === "both" ? "双手" : side === "left" ? "左手" : "右手"}${handPosePresets[id].label}`, (human) => applyHandPreset(human, side, id)) : undefined; })()}
+                  onMirror={() => editHuman("左右镜像", (rig) => mirrorPose(rig))}
+                  onLookAt={(target) => editHuman(target === "camera" ? "看镜头" : "看向搭档", (rig) => {
+                    const point = target === "camera" ? cameraRef.current?.position.clone() : humanPartner(target.partnerId).rig.bones.get("head")!.getWorldPosition(new THREE.Vector3());
+                    if (!point) throw new Error("相机尚未就绪");
+                    lookAtPose(rig, point);
+                  })}
+                  onPinFeet={(pinned) => { ikRef.current?.setFeetPinned(pinned); setFeetPinned(pinned); setStatus(pinned ? "已钉住双脚：拖黄球（髋部）时脚留在原地" : "已松开双脚"); }}
+                  onPair={(partnerId: string, id: PairPoseId) => editHuman(`双人「${pairPosePresets[id].label}」`, (rig) => {
+                    const partner = humanPartner(partnerId);
+                    const note = reach(applyPairPreset(rig, partner.rig, id));
+                    return `已移动并摆好「${partner.entry.name}」；${note}`;
+                  })}
+                  onContact={(partnerId: string, limb: Limb, part: BodyPart) => editHuman(`${limbLabels[limb]}贴到${bodyPartLabels[part]}`, (rig) => reach([applyContact(rig, humanPartner(partnerId).rig, { limb, part })]))}
+                />
+              )}
             </div>
           )}
         </section>

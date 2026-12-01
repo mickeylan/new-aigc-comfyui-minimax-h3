@@ -2048,7 +2048,7 @@ func (s *TaskService) findTaskOutputs(root, taskID string) []map[string]string {
 					ftype = "files"
 				case ".gif":
 					ftype = "gifs"
-				case ".glb", ".gltf", ".obj", ".fbx", ".ply", ".splat":
+				case ".glb", ".gltf", ".obj", ".fbx", ".ply", ".vrm", ".splat":
 					ftype = "3d"
 				}
 				out = append(out, map[string]string{

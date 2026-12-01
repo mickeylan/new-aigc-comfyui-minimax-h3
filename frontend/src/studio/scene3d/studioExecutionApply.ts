@@ -7,7 +7,9 @@ import type { StudioExecutionContext } from './studioExecutionContext';
 import { disposeObject } from './toonflow/sceneResources';
 
 type Entry = { id: string; name: string; object: Object3D };
-export type StudioExecutionCommit = { additions: Entry[]; updates: StudioExecutionObject[]; shotPlan: ScriptShotPlan };
+/** 新增人物套用角色体型的结果；读不到项目资料时只记错误，不阻塞应用。 */
+export type StudioExecutionBodyReport = { applied: string[]; skipped: string[]; error?: string };
+export type StudioExecutionCommit = { additions: Entry[]; updates: StudioExecutionObject[]; shotPlan: ScriptShotPlan; body?: StudioExecutionBodyReport };
 export type StudioExecutionApplyPort = {
   readSource: () => Promise<{ source_hash: string; source: { scene: unknown; shots: unknown; dialogues?: unknown; dialogue_timeline?: unknown } }>;
   captureContext: () => Promise<StudioExecutionContext>;
@@ -16,6 +18,8 @@ export type StudioExecutionApplyPort = {
   isCurrent: () => boolean;
   /** Synchronous, all-or-nothing publication. Caller owns additions only on success. */
   commit: (batch: StudioExecutionCommit) => void;
+  /** 可选：读 GET /api/projects/:id 的原始回复（含 characters 的 body_* 字段），用于给新增人物烘焙体型。 */
+  readCast?: () => Promise<unknown>;
 };
 
 /** Only call after explicit human confirmation. Stage every geometry before publication,
@@ -82,12 +86,22 @@ export async function applyStudioExecution(value: unknown, reviewed: DirectorSou
       additions.push({ id: object.id, name: object.name, object: built });
       built.rotation.set(...object.rotation); // Preserve exact input radians, no placement normalization.
     }
+    // 新增人物尚未进场景与历史：此时按绑定角色烘焙体型，撤销时整体移除，不会出现“旧骨位套新网格”。
+    let body: StudioExecutionBodyReport | undefined;
+    if (port.readCast && additions.length && prepared.plan.bindings.length) {
+      const reply = await port.readCast().then(value => ({ value, error: '' }), (cause: unknown) => ({ value: null, error: cause instanceof Error ? cause.message : String(cause) })); check();
+      if (reply.error) body = { applied: [], skipped: [], error: reply.error };
+      else {
+        const { castProfilesFromProject, bakeCastAdditions } = await import('./humans/castProfiles'); check();
+        body = bakeCastAdditions(additions, prepared.plan.bindings, castProfilesFromProject((reply.value ?? {}) as Parameters<typeof castProfilesFromProject>[0]));
+      }
+    }
     const latest = await port.captureContext(); check();
     if (latest.revision !== prepared.plan.context_revision) throw Error('真实资源已变化，未应用');
     const latestSource = await port.readSource(); check();
     if (latestSource.source_hash !== authoritative.source_hash) throw Error('应用期间导演来源已变化，未应用');
     // No await after this guard: publication cannot race a later UI turn.
-    port.commit({ additions, updates: prepared.objects.filter(object => existing.has(object.id)), shotPlan: prepared.shotPlan });
+    port.commit({ additions, updates: prepared.objects.filter(object => existing.has(object.id)), shotPlan: prepared.shotPlan, ...(body ? { body } : {}) });
     return prepared.shotPlan;
   } catch (error) { additions.forEach(entry => disposeObject(entry.object)); throw error; }
 }

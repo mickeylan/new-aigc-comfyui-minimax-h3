@@ -9,7 +9,7 @@
           <button class="btn btn-lg" @click="pickFile">
             <span class="plus">＋</span> 上传素材
           </button>
-          <input ref="fileInput" type="file" hidden accept="image/*,video/*,audio/*,.glb,.gltf,.obj,.fbx,.ply,.splat,.spz,.ksplat" @change="onPick" />
+          <input ref="fileInput" type="file" hidden accept="image/*,video/*,audio/*,.glb,.gltf,.obj,.fbx,.ply,.vrm,.splat,.spz,.ksplat" @change="onPick" />
           <router-link to="/studio/video" class="btn btn-lg btn-secondary">🎞 进入视频剪辑</router-link>
         </div>
       </div>
@@ -162,13 +162,15 @@ function pickFile() {
 }
 
 const MODEL_EXTENSIONS = /\.(glb|gltf|obj|fbx|ply|splat|spz|ksplat)$/i
+// 用户自备的 VRM 人物也归 3D 素材（3D 编辑器用 VRM 导入解析）。
+const VRM_EXTENSION = /\.vrm$/i
 
 async function onPick(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
   if (!file) return
   // 浏览器给 .glb 的 MIME 通常是空串或 model/gltf-binary，按扩展名兜底识别 3D 素材。
-  const type = MODEL_EXTENSIONS.test(file.name) ? '3d'
+  const type = MODEL_EXTENSIONS.test(file.name) || VRM_EXTENSION.test(file.name) ? '3d'
     : file.type.startsWith('image/') ? 'image'
     : file.type.startsWith('video/') ? 'video'
     : file.type.startsWith('audio/') ? 'audio' : 'image'

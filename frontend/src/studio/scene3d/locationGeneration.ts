@@ -1,7 +1,7 @@
 export type LocationTemplate = { code: string; name: string; max_refs: number; reference_syntax: string; template_sha256: string };
 export type LocationContext = { project: string; scene: string; shot: string };
 export type LocationCaptureMode = 'viewport' | 'clay';
-export type LocationSnapshot = { blob: Blob; isCurrent?: () => boolean; camera: { position: number[]; target: number[]; fov: number; reference_pass?: LocationCaptureMode; storyboard_source?: import('./storyboardLink').StoryboardShotSource } };
+export type LocationSnapshot = { blob: Blob; isCurrent?: () => boolean; clayCast?: import('./humans/clayPalette').ClayCast[]; clayOverflow?: string[]; camera: { position: number[]; target: number[]; fov: number; reference_pass?: LocationCaptureMode; storyboard_source?: import('./storyboardLink').StoryboardShotSource } };
 export type LocationDraft = LocationContext & { prompt: string; template?: LocationTemplate; snapshot?: LocationSnapshot; references: File[]; reviewed: boolean };
 export function locationBlocker(draft: LocationDraft): string {
   if (!draft.project || !draft.scene) return "请明确选择项目和场次";

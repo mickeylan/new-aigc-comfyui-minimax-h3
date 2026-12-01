@@ -299,7 +299,7 @@ func TestSaveStudioModelStoresThumbnailForMaterialLibrary(t *testing.T) {
 
 // 3D 素材后缀白名单：网格模型与高斯泼溅都收，其余一律挡在落盘之前。
 func TestStudioModelExtensionsWhitelist(t *testing.T) {
-	for _, ext := range []string{".glb", ".gltf", ".obj", ".fbx", ".ply", ".splat", ".spz", ".ksplat"} {
+	for _, ext := range []string{".glb", ".gltf", ".obj", ".fbx", ".ply", ".vrm", ".splat", ".spz", ".ksplat"} {
 		if _, ok := studioModelExtensions[ext]; !ok {
 			t.Fatalf("%s 应该在 3D 素材白名单里", ext)
 		}

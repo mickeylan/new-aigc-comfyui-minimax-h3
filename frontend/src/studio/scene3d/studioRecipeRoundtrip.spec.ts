@@ -21,6 +21,7 @@ import { disposeObject } from './toonflow/sceneResources';
 import { createStoreZip } from './zip';
 import { validateCompositionDocument, validateSceneSize } from './planeDocument';
 import { serializeBonePose, applyBonePose } from './posing/bonePose';
+import { clayCastMaterials } from './humans/clayPalette';
 // 生产回调现在还会读环境（时间/天气/地形）：这里给真函数，走位边界与存档校验都走真实实现。
 import { createEnvironmentTerrain, defaultSceneEnvironment, environmentLight, groundHeightAt, groundPathPointOnTerrain, proveWalkableLine, validateSceneEnvironment } from './ground-path';
 import { saveAnimationClips, restoreAnimationClips, attachAnimationClip, markAnimationArchivePaths } from './animationPreview';
@@ -284,6 +285,32 @@ describe('Scene Studio integration production callbacks', () => {
       expect(scope.stopAnimation).not.toHaveBeenCalled();
       console.log(`SCENE_STUDIO_CAPTURE=PASS mode=${mode} pose=current state=restored-before-encoding metadata=capture-time failure=visible`);
     } finally { disposeObject(object); }
+  });
+});
+
+describe('Studio clay cast colouring production callback', () => {
+  it('paints only character-bound people during the clay render, reports the mapping and leaves no temporary state', async () => {
+    const bound = new THREE.Group(); bound.userData.bodyProfile = { character: '林冲' };
+    const body = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 'grey' })); bound.add(body);
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: 'grey' }));
+    const scope = scopeFor([{ id: 'lin', name: '人物', object: bound }, { id: 'box', name: '箱子', object: prop }]);
+    const originals = [body.material, prop.material], seen: string[] = [];
+    Object.assign(scope, { exportSampleRef: { current: null }, gridRef: { current: null }, groundRef: { current: null }, groundPathGroupRef: { current: null }, transformRef: { current: null }, sparkRef: { current: null }, terrainMeshRef: { current: null },
+      hidePoseEditorHelpers, clonePosedContent, isPoseEditorHelper, createReferenceMaterial: () => new THREE.MeshStandardMaterial({ color: 0xffffff }), referencePlaneMaterial: vi.fn(),
+      rendererRef: { current: { domElement: { width: 8, height: 4 }, clear() {}, render: vi.fn(() => {
+        seen.push((body.material as THREE.MeshStandardMaterial).color.getHexString(), (prop.material as THREE.MeshStandardMaterial).color.getHexString());
+      }) } }, document: { createElement: () => ({ getContext: () => ({ drawImage: vi.fn() }), toBlob: (cb: (b: Blob) => void) => cb(new Blob(['png'])) }) } });
+    try {
+      scope.captureReference = callback('captureReference', 'captureViewportAt', scope);
+      scope.captureViewportAt = vi.fn();
+      const capture = callback('captureLocationSnapshot', 'exportFirstLastFrames', scope);
+      const result = await capture('clay', undefined, clayCastMaterials);
+      expect(seen).toEqual(['e53935', 'ffffff']);
+      expect(result.clayCast).toEqual([{ character: '林冲', color: '#e53935', colorName: '红色' }]); expect(result.clayOverflow).toEqual([]);
+      expect([body.material, prop.material]).toEqual(originals); expect(bound.userData.clayOverride).toBeUndefined();
+      seen.length = 0; const plain = await capture('clay');
+      expect(seen).toEqual(['ffffff', 'ffffff']); expect(plain.clayCast).toBeUndefined();
+    } finally { disposeObject(bound); disposeObject(prop); }
   });
 });
 

@@ -181,8 +181,15 @@ THE SOFTWARE.
 | `@hugeicons/core-free-icons` | 1.2.1 | MIT | 图标集，全部图标取自该包 |
 | `@hugeicons/react` | 1.0.4 | Hugeicons Pro 许可条款 | 只用到 `HugeiconsIcon` 渲染组件；**未引入任何 Pro 图标文件** |
 | `radix-ui` / `@radix-ui/react-*` | 见 `frontend/package.json` | MIT | 弹层、下拉、对话框等无样式原语 |
+| `@pixiv/three-vrm`（含 `@pixiv/three-vrm-*`、`@pixiv/types-vrm*` 子包） | 3.6.0 | MIT，Copyright (c) 2019-2026 pixiv Inc. | 仅用于解析用户自行导入的 VRM 人物，按需加载。本项目不生成、不输出也不分发 VRM/VRoid 网格；模型自带的许可信息在导入时原样提示，许可禁止修改的模型不允许套用体型 |
 
 `mediabunny` 的 MPL-2.0 义务按其覆盖文件判断；原样 import、未修改依赖并不自动免除分发时的许可保留与对应源码可获取要求。第五节提供确切版本的公开源码包与完整性说明；发布方仍须在实际发布时确认可获取性和最终产物携带声明。此处不是已完成全部许可证合规审计的声明。
+
+### 随 studio 分发的 3D 素材
+
+| 文件 | 来源 | 许可 | 说明 |
+|---|---|---|---|
+| `scene3d/humans/assets/mpfb-male.glb`、`mpfb-female.glb` | [MPFB](https://github.com/makehumancommunity/mpfb2) 2.0.18（MakeHuman 社区）的基础网格、宏形态目标、`game_engine` 骨架与权重 | CC0 1.0 | 由 `scripts/mpfb_export_humans.py` 在 Blender 5.2 中导出，未改动素材。MPFB 的代码为 GPL-3.0-or-later，**只在导出时本地运行，不随本项目分发**；上游 LICENSE.md 明确导出结果是 CC0 素材与使用者输入的组合，不受限制 |
 
 ## 三、不随代码分发的内容
 

@@ -145,6 +145,12 @@ export class FKHelper {
     }
   }
 
+  /** 收起旋转 gizmo 但保留红球（切到其它摆姿工具时用）。 */
+  release() {
+    this.resetHighlight();
+    this.detachControls();
+  }
+
   getAttachedBoneName() {
     const attached = this.controls.object as THREE.Bone | undefined;
     return attached?.isBone ? attached.name : null;

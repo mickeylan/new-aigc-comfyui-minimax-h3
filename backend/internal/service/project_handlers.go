@@ -3001,8 +3001,9 @@ func (s *Service) HandleListMaterials(c *gin.Context) {
 }
 
 // studioModelExtensions 3D 素材允许的后缀：网格模型 + 高斯泼溅（.spz/.splat/.ksplat 由 Spark 解码）。
+// .vrm 是用户自备的 VRM 人物（GLB 容器），由 studio 的 VRM 导入解析。
 var studioModelExtensions = map[string]struct{}{
-	".glb": {}, ".gltf": {}, ".obj": {}, ".fbx": {}, ".ply": {},
+	".glb": {}, ".gltf": {}, ".obj": {}, ".fbx": {}, ".ply": {}, ".vrm": {},
 	".splat": {}, ".spz": {}, ".ksplat": {},
 }
 
@@ -3092,7 +3093,7 @@ func (s *Service) handleBoundedMaterialUpload(c *gin.Context, requestLimit, thum
 	if ftype == "3d" {
 		ext := strings.ToLower(filepath.Ext(header.Filename))
 		if _, ok := studioModelExtensions[ext]; !ok {
-			c.JSON(400, gin.H{"error": "3D 素材仅支持 GLB/GLTF/OBJ/FBX/PLY/SPLAT/SPZ/KSPLAT"})
+			c.JSON(400, gin.H{"error": "3D 素材仅支持 GLB/GLTF/OBJ/FBX/PLY/VRM/SPLAT/SPZ/KSPLAT"})
 			return
 		}
 		// 3D 素材由 3D 编辑器客户端导出并截一帧作为预览图，一起上传。

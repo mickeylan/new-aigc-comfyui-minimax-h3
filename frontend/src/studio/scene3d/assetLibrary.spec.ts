@@ -33,6 +33,9 @@ test("glb/gltf/obj 与高斯泼溅能直接放进场景，fbx 与网格 ply 仍�
   // 查询串不该干扰后缀判定。
   expect(assetKind("3d/robot.glb?v=2")).toBe("glb");
   expect(assetKind("3d/world.spz?v=2")).toBe("splat");
+  // 用户自备的 VRM 人物走 VRM 导入。
+  expect(assetKind("3d/avatar.VRM")).toBe("vrm");
+  expect(isSupportedAsset("3d/avatar.vrm")).toBe(true);
   expect(isSupportedAsset("3d/robot.glb")).toBe(true);
   expect(isSupportedAsset("3d/world.spz")).toBe(true);
   expect(isSupportedAsset("3d/robot.fbx")).toBe(false);

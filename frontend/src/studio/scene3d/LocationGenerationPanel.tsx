@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { projectChoices, scenePromptChoices } from "./motion-prompt";
 import { locationBlocker, locationJSON, locationReviewKey, uploadLocationImage, type LocationCaptureMode, type LocationSnapshot, type LocationTemplate } from "./locationGeneration";
 import type { SceneStudioContext } from './scene-archive';
+import { clayCastPrompt } from './humans/clayPalette';
 
 type Props = { context?: SceneStudioContext; captureShot?: (mode: LocationCaptureMode, context: SceneStudioContext, shotId: number) => Promise<LocationSnapshot>; capture: (mode: LocationCaptureMode) => Promise<LocationSnapshot>; waitForTask: (taskID:string) => Promise<unknown>; disabled: boolean; close: () => void };
 export default function LocationGenerationPanel({context,capture,captureShot,waitForTask,disabled,close}:Props) {
@@ -12,6 +13,7 @@ export default function LocationGenerationPanel({context,capture,captureShot,wai
   const [working,setWorking]=useState(false),[error,setError]=useState(""),[message,setMessage]=useState(""),[history,setHistory]=useState<any[]>([]),[result,setResult]=useState<any>(null);
   const mounted=useRef(true),lock=useRef(false),captureTicket=useRef(0);
   const [stale,setStale]=useState(false);
+  const [castRefs,setCastRefs]=useState<Record<string,number|undefined>>({});
   useEffect(()=>{if(!snapshot?.isCurrent){setStale(false);return}const check=()=>{const current=snapshot.isCurrent!();setStale(!current);if(!current)setReview('')};check();const timer=window.setInterval(check,500);return()=>window.clearInterval(timer)},[snapshot]);
   const template=templates.find(t=>t.code===code),draft={project,scene,shot,prompt,template,snapshot,references},key=locationReviewKey(draft),reviewed=review===key;
   const blocker=stale?'场景或镜头表已变化，请重新捕获；旧图仅供审阅':locationBlocker({...draft,reviewed});
@@ -41,7 +43,7 @@ export default function LocationGenerationPanel({context,capture,captureShot,wai
     const linked=!!id&&!!captureShot;
     const value=linked?await captureShot!(captureMode,{projectId:Number(project),sceneId:Number(scene)},Number(id)):await capture(captureMode);
     if(!mounted.current||owner!==captureTicket.current)return;
-    setSnapshot({...value,camera:{...value.camera,reference_pass:captureMode}});
+    setSnapshot({...value,camera:{...value.camera,reference_pass:captureMode}});setCastRefs({});
     setMessage(linked?'已按所选分镜自动采样机位、人物与起始时刻；与逐镜视频共用时间轴，编辑视口已还原。':'已捕获不可变机位图。后续移动相机不会改变这张取景；要用新机位请重新捕获。');
   }
   return <aside role="dialog" aria-label="Image to Location" className="fixed inset-y-16 right-3 z-50 w-[420px] max-w-[95vw] overflow-y-auto rounded-lg border border-white/20 bg-neutral-900 p-4 text-sm text-white shadow-2xl">
@@ -59,6 +61,13 @@ export default function LocationGenerationPanel({context,capture,captureShot,wai
       <label className="block">额外参考图（按选择顺序，取景图固定第一张）<input aria-label="出图参考图" type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={e=>{setReferences(Array.from(e.target.files||[]));setReview("")}}/></label>
       <ol>{references.map((f,i)=><li key={i}>{i+2}. {f.name}</li>)}</ol>
       {snapshot&&<p aria-label="快照参考来源">参考1：{snapshot.camera.reference_pass==='clay'?'白模结构图':'干净视口图'} · 场次 #{scene}{shot?` / Shot #${shot}`:' / 未关联Shot'}（来源关联，非逐镜成片）{snapshot.camera.storyboard_source&&<span> · 同源版本 {snapshot.camera.storyboard_source.revision.slice(0,12)} · {snapshot.camera.storyboard_source.sampleSeconds}秒</span>}</p>}
+      {snapshot?.camera.reference_pass==='clay'&&(snapshot.clayCast?.length||snapshot.clayOverflow?.length)?<div aria-label="白模角色颜色" className="space-y-1 rounded border border-white/15 p-2 text-xs">
+        <p>白模里已绑定角色的人物按颜色区分（未绑定的仍为白色）。可为每个角色指定外貌参考图编号；不指定就不写外貌来源。</p>
+        {snapshot.clayCast?.map(item=><label key={item.character} className="flex items-center gap-2"><span className="inline-block h-3 w-3 rounded-sm" style={{background:item.color}}/>{item.colorName} → {item.character}
+          <select aria-label={`${item.character}的参考图`} className="bg-neutral-800" value={castRefs[item.character]??''} onChange={e=>{setCastRefs(old=>({...old,[item.character]:e.target.value?Number(e.target.value):undefined}));setReview('')}}><option value="">不指定参考图</option>{references.map((f,i)=><option key={i} value={i+2}>{i+2}. {f.name}</option>)}</select></label>)}
+        {snapshot.clayOverflow?.length?<p className="text-amber-200">颜色不够用，以下角色仍是白色：{snapshot.clayOverflow.join('、')}</p>:null}
+        {snapshot.clayCast?.length?<button type="button" onClick={()=>{const refs=Object.fromEntries(Object.entries(castRefs).filter(([,n])=>n&&n<=references.length+1));setPrompt(old=>`${clayCastPrompt(snapshot.clayCast!,template?.reference_syntax||'<imageN>',refs)}${old.trim()?'\n'+old:''}`);setReview('')}}>把颜色对照插入提示词开头</button>:null}
+      </div>:null}
       {stale&&<p role="alert">场景或镜头表已变化，旧图保留审阅，请重新捕获后再生成。</p>}
       <p className="text-xs">引用语法：{template?.reference_syntax||'无可用模板'}；编号1是取景图。不要臆测参考图未呈现的细节。</p>
       <label className="block">人工提示词<textarea aria-label="出图提示词" rows={5} className="w-full bg-neutral-800" value={prompt} onChange={e=>{setPrompt(e.target.value);setReview("")}}/></label>

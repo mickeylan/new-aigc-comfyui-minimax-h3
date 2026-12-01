@@ -125,6 +125,25 @@ describe('Image to Location human-reviewed generation',()=>{
   expect(calls.filter(c=>c.options?.method)).toHaveLength(3); // 两张上传+一条候选任务；没有PATCH场次或采纳请求。
   expect(element('确认出图审阅').checked).toBe(false);
  });
+ it('shows clay cast colours, lets a human map reference numbers and inserts the mapping only on request',async()=>{
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+  Object.defineProperty(URL,'createObjectURL',{configurable:true,value:vi.fn(()=> 'blob:cast')});Object.defineProperty(URL,'revokeObjectURL',{configurable:true,value:vi.fn()});
+  const h3={...template,code:'minimax_h3_image_edit',reference_syntax:'<Picture N>',max_refs:4};
+  const clayCast=[{character:'林冲',color:'#e53935',colorName:'红色'},{character:'鲁智深',color:'#1e63d6',colorName:'蓝色'}];
+  const capture=vi.fn(async()=>({...snapshot,clayCast,clayOverflow:['路人甲']}));
+  vi.stubGlobal('fetch',vi.fn(async(url:string)=>new Response(JSON.stringify(url==='/api/projects'?[{id:1,title:'p'}]:url.endsWith('/templates')?{items:[h3]}:url==='/api/projects/1'?{scenes:[{id:2,title:'s'}]}:url.endsWith('/shots')?[]:{items:[]}),{status:200})));
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<LocationGenerationPanel context={{projectId:1,sceneId:2}} capture={capture} waitForTask={async()=>{}} disabled={false} close={()=>{}}/>));await flush();
+  await click('捕获当前白模机位');
+  const panel=host.querySelector('[aria-label="白模角色颜色"]')!;
+  expect(panel.textContent).toContain('红色 → 林冲');expect(panel.textContent).toContain('仍是白色：路人甲');
+  expect(element('出图提示词').value).toBe('');
+  await act(async()=>{Object.defineProperty(element('出图参考图'),'files',{configurable:true,value:[new File(['a'],'lin.png',{type:'image/png'})]});element('出图参考图').dispatchEvent(new Event('change',{bubbles:true}))});
+  await change('林冲的参考图','2');await change('出图提示词','两人对峙');
+  await click('把颜色对照插入提示词开头');
+  expect(element('出图提示词').value).toBe('<Picture 1>是白模结构图，人物用颜色区分：红色人物是「林冲」（外貌参照<Picture 2>）；蓝色人物是「鲁智深」。白模颜色只用于区分人物，不代表服装、肤色或画面色调。\n两人对峙');
+  expect(element('确认出图审阅').checked).toBe(false);
+ });
  it('rejects a linked Scene missing from the project instead of silently selecting another Scene',async()=>{
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
   const capture=vi.fn();vi.stubGlobal('fetch',vi.fn(async(url:string)=>new Response(JSON.stringify(url==='/api/projects'?[{id:1,title:'project'}]:url.endsWith('/templates')?{items:[template]}:{scenes:[{id:99,title:'other'}]}),{status:200})));
