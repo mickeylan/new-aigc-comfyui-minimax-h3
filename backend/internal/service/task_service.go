@@ -1713,7 +1713,16 @@ func (s *TaskService) finishTask(task *models.Task) {
 	status, _ := item["status"].(map[string]any)
 	statusStr, _ := status["status_str"].(string)
 	if statusStr == "error" {
-		s.failTask(task, "ComfyUI 执行出错")
+		detail := historyErrorMessage(item)
+		if task.ProviderOutcome == "cancel_requested" {
+			s.confirmCancelled(task, "已确认停止：上游已结束该任务")
+			return
+		}
+		msg := "ComfyUI 执行出错"
+		if detail != "" {
+			msg += ": " + detail
+		}
+		s.failTask(task, msg)
 		return
 	}
 
@@ -1823,7 +1832,7 @@ func (s *TaskService) reconcile(taskID string) {
 			s.recoveryState(&task, "unknown", "历史查询失败且队列中未发现任务；不会自动重提交")
 			return
 		}
-		s.recoverFromOutput(&task)
+		s.settleAbsentPrompt(&task, c)
 		return
 	}
 	observedStatus := "queued"
@@ -2161,7 +2170,33 @@ func (s *TaskService) CancelTask(taskID string) error {
 	return nil
 }
 
-// CancelAllTasks 取消全部未完成任务（pending/queued/running），返回取消数量
+// StopTask 用户明确停止：尽力让上游停下（排队中则删除，执行中则只中断这个 prompt），
+// 然后无论上游是否响应都结束平台任务并释放实例。上游若仍在跑，调度会因 ComfyUI 队列非空而避开该实例。
+func (s *TaskService) StopTask(taskID string) error {
+	var task models.Task
+	if err := s.db.Where("task_id = ?", taskID).First(&task).Error; err != nil {
+		return err
+	}
+	if task.Status == "success" || task.Status == "failed" || task.Status == "cancelled" {
+		return fmt.Errorf("任务已结束")
+	}
+	reason := "用户停止"
+	if task.ComfyPromptID != "" && task.Port != nil {
+		if c, err := s.clientForTask(&task); err != nil {
+			reason += "（实例不可达，未能通知 ComfyUI）"
+		} else if state, err := promptQueueState(c, task.ComfyPromptID); err != nil {
+			reason += "（无法查询 ComfyUI 队列，未能通知 ComfyUI）"
+		} else if state == "queue_pending" && c.DeletePrompt(task.ComfyPromptID) != nil {
+			reason += "（从 ComfyUI 队列删除失败）"
+		} else if state == "queue_running" && c.InterruptPrompt(task.ComfyPromptID) != nil {
+			reason += "（中断 ComfyUI 执行失败）"
+		}
+	}
+	s.confirmCancelled(&task, reason)
+	return nil
+}
+
+// CancelAllTasks 停止全部未完成任务（pending/queued/running），返回停止数量
 func (s *TaskService) CancelAllTasks() (int, error) {
 	var tasks []models.Task
 	if err := s.db.Where("status IN ?", []string{"pending", "queued", "running"}).Find(&tasks).Error; err != nil {
@@ -2169,7 +2204,7 @@ func (s *TaskService) CancelAllTasks() (int, error) {
 	}
 	count := 0
 	for i := range tasks {
-		if err := s.CancelTask(tasks[i].TaskID); err == nil {
+		if err := s.StopTask(tasks[i].TaskID); err == nil {
 			var latest models.Task
 			if s.db.Where("task_id = ?", tasks[i].TaskID).First(&latest).Error == nil && latest.Status == "cancelled" {
 				count++

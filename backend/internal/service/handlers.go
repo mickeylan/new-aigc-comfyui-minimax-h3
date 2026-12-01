@@ -510,7 +510,7 @@ func (s *Service) HandleCreateTask(c *gin.Context) {
 }
 
 func (s *Service) HandleCancelTask(c *gin.Context) {
-	if err := s.Tasks.CancelTask(c.Param("id")); err != nil {
+	if err := s.Tasks.StopTask(c.Param("id")); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
@@ -533,7 +533,7 @@ func (s *Service) HandleCancelAllTasks(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"ok": true, "cancelled": count, "message": "仅计入已确认取消；其余任务停止请求待核查，请刷新查看"})
+	c.JSON(200, gin.H{"ok": true, "cancelled": count, "message": "已停止全部未完成任务"})
 }
 
 // HandleRerunTask 重新运行失败/取消的任务

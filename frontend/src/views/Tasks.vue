@@ -148,16 +148,16 @@ function statusText(s) {
   return { pending: '待提交', queued: '排队中', running: '生成中', success: '已完成', failed: '失败', cancelled: '已取消' }[s] || s
 }
 async function cancel(t) {
-  if (!confirm(`请求停止任务 ${t.task_id}？上游未确认前不视为已取消；不会盲目中断共享实例。`)) return
+  if (!confirm(`停止任务 ${t.task_id}？会从 ComfyUI 队列删除或只中断这个任务，并立即结束、释放实例。`)) return
   try { await api.cancelTask(t.task_id); await load() } catch (err) { alert(err.response?.data?.error || err.message) }
 }
 
 async function cancelAll() {
-  if (!confirm('对全部未完成任务请求停止？无法确认上游停止的任务会保留待核查，不保证全部停止。')) return
+  if (!confirm('停止全部未完成任务？每个任务只中断它自己，并立即结束、释放实例。')) return
   cancelling.value = true
   try {
     const { data } = await api.cancelAllTasks()
-    alert(`已确认取消 ${data.cancelled} 个任务；其他停止请求待确认，请查看列表。`)
+    alert(`已停止 ${data.cancelled} 个任务。`)
     await load()
   } catch (err) {
     alert(err.response?.data?.error || err.message)

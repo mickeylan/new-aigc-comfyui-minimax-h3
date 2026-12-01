@@ -210,6 +210,20 @@ func (c *ComfyClient) Interrupt() error {
 	return nil
 }
 
+// InterruptPrompt 只中断指定 prompt：ComfyUI 仅在它正在执行时才中断，不影响其他任务。
+func (c *ComfyClient) InterruptPrompt(promptID string) error {
+	body, _ := json.Marshal(map[string]any{"prompt_id": promptID})
+	resp, err := c.HTTP.Post(c.baseURL()+"/interrupt", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("ComfyUI 操作未确认: HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // DeletePrompt 从队列删除任务
 func (c *ComfyClient) DeletePrompt(promptID string) error {
 	body, _ := json.Marshal(map[string]any{"delete": []string{promptID}})

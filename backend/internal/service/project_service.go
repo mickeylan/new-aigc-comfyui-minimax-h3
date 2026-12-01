@@ -8935,7 +8935,7 @@ func (s *ProjectService) GenerateAllVideos(p *models.Project, episodeN int) (int
 // CancelSceneVideo 停止场景视频生成：取消 ComfyUI 任务并回退到画面就绪（不会自动重试）
 func (s *ProjectService) CancelSceneVideo(p *models.Project, sc *models.Scene) error {
 	if sc.VideoTaskID != "" {
-		_ = s.tasks.CancelTask(sc.VideoTaskID)
+		_ = s.tasks.StopTask(sc.VideoTaskID)
 	}
 	updated := s.db.Model(&models.Scene{}).
 		Where("id = ? AND project_id = ? AND generation = ? AND status IN ?",

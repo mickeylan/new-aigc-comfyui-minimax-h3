@@ -278,7 +278,7 @@ function openInEditor() {
 }
 
 async function cancel() {
-  if (!confirm('请求停止该任务？上游未确认前仍会接收原任务结果，不会盲目中断共享实例。')) return
+  if (!confirm('停止该任务？会从 ComfyUI 队列删除或只中断这个任务，并立即结束、释放实例。')) return
   const id = task.value.task_id
   try { await api.cancelTask(id); if (route.params.id === id) await load() } catch (err) { alert(err.response?.data?.error || err.message) }
 }
