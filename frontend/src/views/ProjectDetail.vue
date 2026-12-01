@@ -803,11 +803,12 @@
         <div class="field"><label>人物用途</label><div v-if="characters.length" class="role-grid"><div v-for="ch in characters" :key="ch.id" class="role-row"><strong>{{ ch.name }}</strong><label><input type="checkbox" :checked="sceneRoleHas('visible', ch.name)" @change="toggleSceneRole('visible', ch.name, $event.target.checked)" /> 画面可见</label><label><input type="checkbox" :checked="sceneRoleHas('voice', ch.name)" @change="toggleSceneRole('voice', ch.name, $event.target.checked)" /> 发声</label><label><input type="checkbox" :checked="sceneRoleHas('mentioned', ch.name)" @change="toggleSceneRole('mentioned', ch.name, $event.target.checked)" /> 仅提及</label></div></div><div v-else class="field-hint">请先建立角色资产。</div><div class="field-hint">可见与发声可同时勾选；“仅提及”与二者互斥。只有画面可见人物需要四视图。</div></div>
         <div class="field"><label>场景图生成模板</label><select v-model="sceneForm.image_engine" class="input"><option value="minimax_h3">MiniMax H3 SelfLift（当前默认）</option><option value="qwen_image_2_1" :disabled="!qwenSceneTemplateReady">Qwen-Image-2.1{{ qwenSceneTemplateReady ? '' : '（工作流模板未安装）' }}</option></select><div class="field-hint">仅决定剧情场景图工作流；视频仍使用现有 H3 流程。Qwen 模板安装并启用后才可选择。</div></div>
         <div class="field">
-          <div class="field-label-actions"><label>{{sceneForm.image_engine==='qwen_image_2_1'?'Qwen-Image-2.1 场景图提示词':'H3 起始帧画面提示词'}}</label><button class="btn btn-sm btn-secondary" :disabled="redesigningScenePrompt || !sceneForm.content.trim()" @click="redesignScenePrompt">{{ redesigningScenePrompt ? '生成中…' : sceneForm.image_engine==='qwen_image_2_1'?'生成 Qwen-Image-2.1 提示词':'生成 H3 起始帧提示词' }}</button></div>
+          <div class="field-label-actions"><label>{{sceneForm.image_engine==='qwen_image_2_1'?'Qwen-Image-2.1 场景图提示词':`H3 ${sceneFrameChoiceLabel}画面提示词`}}</label><span class="scene-frame-choice" data-testid="scene-frame-choice"><select v-model="sceneFrameChoice.role" class="input input-sm" :disabled="redesigningScenePrompt" aria-label="分镜帧类型"><option value="start">首帧（起始帧）</option><option value="keyframe">关键帧</option><option value="end">尾帧（结束帧）</option><option value="none">不用于视频</option></select><input v-if="sceneFrameChoice.role === 'keyframe'" v-model="sceneFrameChoice.time" type="number" min="0" :max="sceneForm.duration" step="0.1" class="input input-sm scene-frame-time" placeholder="秒，可不填" aria-label="关键帧时间（秒）" :disabled="redesigningScenePrompt" /><button class="btn btn-sm btn-secondary" :disabled="redesigningScenePrompt || !sceneForm.content.trim() || !sceneFrameChoiceValid" @click="redesignScenePrompt">{{ redesigningScenePrompt ? '生成中…' : sceneForm.image_engine==='qwen_image_2_1'?'生成 Qwen-Image-2.1 提示词':`生成 H3 ${sceneFrameChoiceLabel}提示词` }}</button></span></div>
+          <div class="field-hint">先选择这张分镜图是首帧、关键帧还是尾帧，AI 会按所选帧和剧情定格对应时刻；生成时同时保存为「分镜图用于视频」的用途。</div>
           <PromptReferenceBar v-if="sceneForm.image_engine !== 'qwen_image_2_1'" :bindings="sceneStoryboardBindings" :hint="sceneReferencesUnsaved ? '参考图勾选或顺序已改动但未保存，编号以保存或重新生成提示词后为准' : ''" @insert="insertSceneImageTag" />
           <textarea v-if="sceneForm.image_engine==='qwen_image_2_1'" v-model="sceneForm.image_prompt" class="textarea" rows="6" placeholder="根据剧情和有序 <imageN> 参考图生成 Qwen-Image-2.1 单段画面描述。" />
           <template v-else>
-            <PromptReferenceEditor ref="sceneImagePromptInput" v-model="sceneForm.image_prompt" :bindings="sceneStoryboardBindings" :rows="6" placeholder="根据当前剧情、镜头设计和已选参考图，生成 H3 六段式起始帧提示词。" />
+            <PromptReferenceEditor ref="sceneImagePromptInput" v-model="sceneForm.image_prompt" :bindings="sceneStoryboardBindings" :rows="6" :placeholder="`根据当前剧情、镜头设计和已选参考图，生成 H3 六段式${sceneFrameChoiceLabel}提示词。`" />
             <div v-for="item in sceneImagePromptIssues" :key="item.raw" class="field-hint prompt-ref-issue">{{ item.raw }}：{{ item.issue }}</div>
           </template>
           <div class="field-hint">人物身份与造型由参考图控制；提示词只描述当前镜头中实际出现的主体、动作、构图和光线。修改后需保存并重新生成画面。</div>
@@ -1758,6 +1759,14 @@ const sceneWorkspaceStep = ref(['scene', 'director', 'media'].includes(String(ro
 const editingProject = ref(false)
 const savingScene = ref(false)
 const redesigningScenePrompt = ref(false)
+// 分镜帧类型由用户在生成提示词前选择，与「分镜图用于视频」是同一个字段。
+const sceneFrameChoice = reactive({ role: 'keyframe', time: '' })
+const sceneFrameChoiceLabel = computed(() => ({ start: '首帧', keyframe: '关键帧', end: '尾帧', none: '分镜图' }[sceneFrameChoice.role] || '关键帧'))
+const sceneFrameChoiceValid = computed(() => {
+  if (sceneFrameChoice.role !== 'keyframe' || sceneFrameChoice.time === '' || sceneFrameChoice.time == null) return true
+  const n = Number(sceneFrameChoice.time)
+  return Number.isFinite(n) && n >= 0 && n <= Number(sceneForm.duration || 0)
+})
 const expandingSceneContent = ref(false)
 const sceneExpandRequirements = ref('')
 const sceneExpandPreview = ref(null)
@@ -4561,6 +4570,8 @@ async function openEditScene(sc, step = 'scene') {
   sceneExpandPreview.value = null
   closeStoryPreview()
   editingScene.value = sc
+  sceneFrameChoice.role = sc.storyboard_video_role || 'keyframe'
+  sceneFrameChoice.time = sc.storyboard_video_time == null ? '' : String(sc.storyboard_video_time)
   Object.assign(sceneForm, {
     title: sc.title, content: sc.content, duration: Number(sc.duration) || 5, scene_mode: sc.scene_mode || '', image_prompt: sc.image_prompt, video_prompt: sc.video_prompt || '',
     visible_characters: sc.character_roles_set ? (sc.visible_characters || '') : (sc.characters || ''),
@@ -4728,6 +4739,20 @@ async function applyAndOpenSceneDirector() {
   await saveSceneAndContinueDirector()
 }
 
+// 后端按已保存的分镜图用途决定定格哪一刻，所以先把用户选择的首帧/关键帧/尾帧保存下来再生成。
+async function saveSceneFrameChoice() {
+  const sc = editingScene.value
+  const time = sceneFrameChoice.role === 'keyframe' && sceneFrameChoice.time !== '' && sceneFrameChoice.time != null ? Number(sceneFrameChoice.time) : null
+  const savedTime = sc.storyboard_video_time == null ? null : Number(sc.storyboard_video_time)
+  if ((sc.storyboard_video_role || 'keyframe') === sceneFrameChoice.role && savedTime === time) return
+  const { data } = await api.updateSceneStoryboardVideoRole(id(), sc.id, { storyboard_video_role: sceneFrameChoice.role, storyboard_video_time: time, expected_updated_at: sc.updated_at })
+  const frameFields = {}
+  for (const key of ['storyboard_video_role', 'storyboard_video_time', 'updated_at', 'prompt_stale']) frameFields[key] = data[key]
+  const local = scenes.value.find(scene => scene.id === sc.id)
+  if (local) Object.assign(local, frameFields)
+  if (editingScene.value?.id === sc.id && editingScene.value !== local) Object.assign(editingScene.value, frameFields)
+}
+
 async function redesignScenePrompt() {
   if (!editingScene.value || !sceneForm.content.trim()) return
   redesigningScenePrompt.value = true
@@ -4739,6 +4764,7 @@ async function redesignScenePrompt() {
       .map(([cid, oid]) => ({ character_id: Number(cid), outfit_id: Number(oid) }))
       .sort((a, b) => a.character_id - b.character_id || a.outfit_id - b.outfit_id)
     const sentSelection = canonicalSceneReferences(selectedSceneReferences.value)
+    await saveSceneFrameChoice()
     const { data } = await api.redesignScenePrompt(id(), editingScene.value.id, { brief: sceneForm.content.trim(), image_engine: sceneForm.image_engine, outfits: outfitAssignments, references: selectedSceneReferences.value })
     sceneForm.image_prompt = data.prompt
     if (data.storyboard_bindings) { sceneStoryboardBindings.value = data.storyboard_bindings; sceneBindingsSelection.value = sentSelection }
@@ -5288,6 +5314,9 @@ onBeforeUnmount(() => {
 .continuity-prompt-source p { margin: 4px 0 0; color: var(--text-secondary); font-size: 13px; }
 .task-prompt { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-secondary); padding: 14px; border-radius: 8px; font-size: 12px; line-height: 1.6; }
 .field-label-actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.scene-frame-choice { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.scene-frame-choice .input { width: auto; }
+.scene-frame-time { max-width: 110px; }
 .prompt-ref-issue { color: var(--red); }
 .polish-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; padding: 10px; border: 1px solid var(--border, #ddd); border-radius: 6px; }
 .polish-compare p { margin: 4px 0 0; white-space: pre-wrap; font-size: 13px; }

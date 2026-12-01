@@ -603,7 +603,11 @@ func (s *ProjectService) RedesignSceneImagePrompt(sc *models.Scene) (string, err
 		return "", err
 	}
 	assetContext := s.assetContextForScene(sc) + sceneBlockingPromptContext(sc) + s.sceneInheritedStateContext(sc) + s.sceneImageAliasIdentityContext(sc)
-	shotContext := s.sceneOpeningDirectorContext(sc)
+	frame, shots := s.sceneStoryboardFrame(sc)
+	shotContext := storyboardDirectorFacts(frame, shots, true)
+	if shotContext == "" {
+		shotContext = "未设置结构化镜头；根据场景剧情选择符合分镜图用途的那一刻"
+	}
 	_, referenceLines := s.sceneStoryboardReferences(sc)
 	referenceContext := "无可用参考图"
 	if len(referenceLines) > 0 {
@@ -614,12 +618,12 @@ func (s *ProjectService) RedesignSceneImagePrompt(sc *models.Scene) (string, err
 		framingRule = "\n本场有人物：优先中景、中近景或近景，保证主要人物面部清晰并占据足够像素；避免远景、大远景和人物在画面中过小。只有剧情必须交代宏大空间时才可用全景，但人物脸部仍须清晰可辨。"
 	}
 	if engine, _ := normalizeSceneImageEngine(sc.ImageEngine); engine == ImageEngineQwen21 {
-		return s.redesignQwenSceneImagePrompt(sc, &project, referenceLines, referenceContext, s.qwenStaticKeyframeContext(sc), assetContext, framingRule)
+		return s.redesignQwenSceneImagePrompt(sc, &project, referenceLines, referenceContext, s.qwenStaticKeyframeContext(sc), assetContext, framingRule, frame)
 	}
 	system := h3StoryboardImageSystem + framingRule
-	user := fmt.Sprintf("项目：%s\n题材：%s\n画风：%s\n场景标题：%s\n场景剧情：%s\n地点：%s\n道具：%s\n\n本次实际提交的参考图（编号与上传顺序一致）：\n%s\n\n当前镜头设计：\n%s\n\n场景与道具资料：\n%s",
+	user := fmt.Sprintf("项目：%s\n题材：%s\n画风：%s\n场景标题：%s\n场景剧情：%s\n地点：%s\n道具：%s\n\n分镜图用途（决定定格哪一刻，必须遵守）：%s\n%s\n\n本次实际提交的参考图（编号与上传顺序一致）：\n%s\n\n当前镜头设计：\n%s\n\n场景与道具资料：\n%s",
 		project.Title, project.Genre, project.Style, sc.Title, sc.Content,
-		sc.LocationName, sc.Props, referenceContext, shotContext, assetContext)
+		sc.LocationName, sc.Props, frame.Label, frame.Brief, referenceContext, shotContext, assetContext)
 	policy, err := NewPromptPolicyService(s.db).Resolve(PromptPolicyContext{ProjectID: sc.ProjectID, SceneID: &sc.ID}, PromptPolicyImagePolish, system)
 	if err != nil {
 		return "", fmt.Errorf("解析画面提示词策略失败: %w", err)
@@ -943,18 +947,60 @@ const qwenSceneBindingHeader = "静止剧情首帧。参考绑定："
 
 const qwenSceneBindingBodyMarker = "。画面："
 
+// qwenSceneBindingHeaders names the frozen moment by the storyboard's video role.
+// Every variant is stripped on rebinding, so a role change never stacks headers.
+var qwenSceneBindingHeaders = map[string]string{
+	"start":    qwenSceneBindingHeader,
+	"keyframe": "静止剧情关键帧。参考绑定：",
+	"end":      "静止剧情结束帧。参考绑定：",
+	"none":     "静止剧情画面。参考绑定：",
+}
+
+func qwenSceneBindingHeaderFor(role string) string {
+	if header, ok := qwenSceneBindingHeaders[role]; ok {
+		return header
+	}
+	return qwenSceneBindingHeaders["keyframe"]
+}
+
 func stripQwenSceneBindingHeader(prompt string) string {
-	for strings.HasPrefix(prompt, qwenSceneBindingHeader) {
+	for {
+		matched := false
+		for _, header := range qwenSceneBindingHeaders {
+			if strings.HasPrefix(prompt, header) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return prompt
+		}
 		i := strings.Index(prompt, qwenSceneBindingBodyMarker)
 		if i < 0 {
-			break
+			return prompt
 		}
 		prompt = strings.TrimSpace(prompt[i+len(qwenSceneBindingBodyMarker):])
 	}
-	return prompt
+}
+
+// storedQwenSceneBindingHeader keeps the frame header a saved prompt was designed
+// under, so execution never relabels a body written for another moment. Prompts
+// saved before frame roles existed were all written as opening frames.
+func storedQwenSceneBindingHeader(prompt string) string {
+	prompt = strings.TrimSpace(prompt)
+	for _, header := range qwenSceneBindingHeaders {
+		if strings.HasPrefix(prompt, header) {
+			return header
+		}
+	}
+	return qwenSceneBindingHeader
 }
 
 func ensureQwenSceneReferenceBindings(prompt string, referenceLines []string) string {
+	return ensureQwenSceneReferenceBindingsAs(prompt, referenceLines, qwenSceneBindingHeader)
+}
+
+func ensureQwenSceneReferenceBindingsAs(prompt string, referenceLines []string, header string) string {
 	// The noise stripper works line by line, so it has to run while the newlines
 	// are still there: the duty stripper merges every line into one sentence run.
 	prompt = stripQwenSceneBindingHeader(strings.TrimSpace(prompt))
@@ -966,7 +1012,7 @@ func ensureQwenSceneReferenceBindings(prompt string, referenceLines []string) st
 	if len(referenceLines) == 1 {
 		prompt = strings.ReplaceAll(prompt, "<image1>", "该参考素材")
 		prompt = strings.ReplaceAll(prompt, "输入图", "该参考素材")
-		return "静止剧情首帧。参考绑定：" + qwenSceneReferenceBinding("输入图", referenceLines[0]) + "。画面：" + prompt
+		return header + qwenSceneReferenceBinding("输入图", referenceLines[0]) + qwenSceneBindingBodyMarker + prompt
 	}
 	bindings := make([]string, 0, len(referenceLines))
 	for i, line := range referenceLines {
@@ -980,7 +1026,7 @@ func ensureQwenSceneReferenceBindings(prompt string, referenceLines []string) st
 		}
 		prompt = strings.ReplaceAll(prompt, tag, desc)
 	}
-	return "静止剧情首帧。参考绑定：" + strings.Join(bindings, "；") + "。画面：" + prompt
+	return header + strings.Join(bindings, "；") + qwenSceneBindingBodyMarker + prompt
 }
 
 var qwenImageTagPattern = regexp.MustCompile(`<image([1-9][0-9]*)>`)
@@ -1080,14 +1126,18 @@ func validateQwenScenePrompt(prompt string, referenceCount int) error {
 	return nil
 }
 
-func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project *models.Project, referenceLines []string, referenceContext, shotContext, assetContext, framingRule string) (string, error) {
+func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project *models.Project, referenceLines []string, referenceContext, shotContext, assetContext, framingRule string, frame storyboardFrame) (string, error) {
+	frameLabel := frame.Label
+	if frameLabel == "" {
+		frameLabel = "分镜帧"
+	}
 	hasRefs := len(referenceLines) > 0
 	system := qwenImage21T2ISystem
 	if hasRefs {
 		system = qwenImage21EditSystem
 	}
-	qwenSceneSystem := system + "\n" + `This is a Qwen-Image-2.1 single static opening-keyframe prompt, not a director plan. Where these keyframe rules disagree with the contract above, these rules win, specifically on output language and length. Write rewritten_prompt as one Chinese paragraph of 800 to 1400 Chinese characters, and ignore any instruction above to answer in English or in about 400-500 words: a longer prompt is compacted downstream, so staying inside the budget is what keeps your own closing composition sentence intact. State each reference responsibility once; never repeat identity, age, body proportion, material or environment specifications in the visual body after binding them. Follow the selected Qwen T2I or image-edit contract exactly. Use only supplied opening-keyframe visual facts. For a referenced new composition, begin with a concrete operation verb and bind each input to one explicit source responsibility; no input is the canvas. Prioritize only subject count and placement, frozen pose, prop ownership, foreground/midground/background, fixed framing, environment, and light. A canonical character name and any supplied alias identify one person in one position, never duplicate people. Character references supply identity; outfit references supply styling for that same character; environment references supply the full-frame space; prop references supply only the integrated object's appearance and never create a person. For a net, rope, chain or flexible restraint enclosing a person, describe the positive final topology as a closed three-dimensional flexible volume wrapping around the front, sides and back of the body, not as an independent display object. When head-tail orientation or foreground-background direction is authoritative, state the complete camera-to-subject depth axis and remove narrative attack wording that implies an opposite target. Do not mention project/scene/shot numbers, dialogue, timing, transitions, cuts, camera movement, start/end state, future action, or abstract emotion. Never write tracking, pan, tilt, dolly, push-in or pull-out language. Convert motion into one frozen body pose with visible dust, fabric and hair state. Output one continuous Chinese paragraph inside rewritten_prompt and end it with exactly one composition overview sentence.`
-	user := fmt.Sprintf("User request:\n输出一个静止首帧的最终画面描述，不要复述导演参数。题材：%s；画风：%s；地点：%s；道具：%s。%s\n\nOpening-keyframe visual facts (the only Shot facts allowed):\n%s\n\nVerified appearance and environment facts:\n%s", project.Genre, project.Style, sc.LocationName, sc.Props, framingRule, shotContext, assetContext)
+	qwenSceneSystem := system + "\n" + `This is a Qwen-Image-2.1 single static storyboard-frame prompt, not a director plan. The frozen moment is the one named in the request (start frame, keyframe or end frame); never fall back to the opening moment when the request names another. Where these keyframe rules disagree with the contract above, these rules win, specifically on output language and length. Write rewritten_prompt as one Chinese paragraph of 800 to 1400 Chinese characters, and ignore any instruction above to answer in English or in about 400-500 words: a longer prompt is compacted downstream, so staying inside the budget is what keeps your own closing composition sentence intact. State each reference responsibility once; never repeat identity, age, body proportion, material or environment specifications in the visual body after binding them. Follow the selected Qwen T2I or image-edit contract exactly. Use only supplied storyboard-frame visual facts. For a referenced new composition, begin with a concrete operation verb and bind each input to one explicit source responsibility; no input is the canvas. Prioritize only subject count and placement, frozen pose, prop ownership, foreground/midground/background, fixed framing, environment, and light. A canonical character name and any supplied alias identify one person in one position, never duplicate people. Character references supply identity; outfit references supply styling for that same character; environment references supply the full-frame space; prop references supply only the integrated object's appearance and never create a person. For a net, rope, chain or flexible restraint enclosing a person, describe the positive final topology as a closed three-dimensional flexible volume wrapping around the front, sides and back of the body, not as an independent display object. When head-tail orientation or foreground-background direction is authoritative, state the complete camera-to-subject depth axis and remove narrative attack wording that implies an opposite target. Do not mention project/scene/shot numbers, dialogue, timing, transitions, cuts, camera movement, start/end state, future action, or abstract emotion. Never write tracking, pan, tilt, dolly, push-in or pull-out language. Convert motion into one frozen body pose with visible dust, fabric and hair state. Output one continuous Chinese paragraph inside rewritten_prompt and end it with exactly one composition overview sentence.`
+	user := fmt.Sprintf("User request:\n输出一个静止%s的最终画面描述，不要复述导演参数。题材：%s；画风：%s；地点：%s；道具：%s。%s\n\nStoryboard-frame visual facts (the only Shot facts allowed):\n%s\n\nVerified appearance and environment facts:\n%s", frameLabel, project.Genre, project.Style, sc.LocationName, sc.Props, framingRule, shotContext, assetContext)
 	if hasRefs {
 		user += "\n\nOrdered input image roles (order is binding):"
 		for i, line := range referenceLines {
@@ -1122,7 +1172,7 @@ func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project 
 		if err != nil {
 			return "", fmt.Errorf("AI重新设计Qwen场景提示词失败: %w", err)
 		}
-		prompt, issue := finishQwenScenePrompt(raw, hasRefs, referenceLines)
+		prompt, issue := finishQwenScenePrompt(raw, hasRefs, referenceLines, qwenSceneBindingHeaderFor(frame.Role))
 		if issue == nil {
 			_ = referenceContext
 			return prompt, nil
@@ -1130,7 +1180,7 @@ func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project 
 		if attempt == 1 {
 			return "", fmt.Errorf("Qwen场景提示词不符合专用规则: %w", issue)
 		}
-		attemptUser = user + "\n\n上一次输出被静止首帧规则拒绝，原因：" + issue.Error() +
+		attemptUser = user + "\n\n上一次输出被静止" + frameLabel + "规则拒绝，原因：" + issue.Error() +
 			"\n请保留上次已写明的全部可见画面证据，只修正该问题，并重新输出合法 JSON。"
 	}
 	return "", fmt.Errorf("Qwen场景提示词不符合专用规则")
@@ -1138,7 +1188,7 @@ func (s *ProjectService) redesignQwenSceneImagePrompt(sc *models.Scene, project 
 
 // finishQwenScenePrompt turns one raw model answer into a final scene prompt, or
 // reports the single violation that blocks it.
-func finishQwenScenePrompt(raw string, hasRefs bool, referenceLines []string) (string, error) {
+func finishQwenScenePrompt(raw string, hasRefs bool, referenceLines []string, header string) (string, error) {
 	prompt, _, _, err := parseQwenImagePromptResult(raw, hasRefs)
 	if err != nil {
 		return "", fmt.Errorf("提示词格式无效: %w", err)
@@ -1152,7 +1202,7 @@ func finishQwenScenePrompt(raw string, hasRefs bool, referenceLines []string) (s
 		return "", fmt.Errorf("提示词过短")
 	}
 	prompt = normalizeQwenSceneOpening(prompt)
-	prompt = ensureQwenSceneReferenceBindings(prompt, referenceLines)
+	prompt = ensureQwenSceneReferenceBindingsAs(prompt, referenceLines, header)
 	if err := validateQwenScenePrompt(prompt, len(referenceLines)); err != nil {
 		return "", err
 	}
@@ -7405,11 +7455,29 @@ func stripCameraMovementWording(value string) string {
 	return strings.Join(kept, "，")
 }
 
+// qwenStaticKeyframeContext hands Qwen the visible facts of the Shot the
+// storyboard's video role points at: the first Shot for a start frame, the last
+// for an end frame, the timed Shot for a keyframe. An untimed keyframe offers
+// every Shot so the model picks the important moment instead of the opening.
 func (s *ProjectService) qwenStaticKeyframeContext(sc *models.Scene) string {
-	var shot models.Shot
-	if err := s.db.Where("scene_id = ?", sc.ID).Order("order_num, id").First(&shot).Error; err != nil {
-		return strings.TrimSpace(sc.Content)
+	var shots []models.Shot
+	if err := s.db.Where("scene_id = ?", sc.ID).Order("order_num, id").Find(&shots).Error; err != nil || len(shots) == 0 {
+		return joinLinesNonEmpty(resolveStoryboardFrame(sc, nil).Brief, strings.TrimSpace(sc.Content))
 	}
+	frame := resolveStoryboardFrame(sc, shots)
+	if frame.Shot >= 0 {
+		return joinLinesNonEmpty(frame.Brief, qwenShotStaticFacts(frame, shots[frame.Shot]))
+	}
+	lines := []string{frame.Brief, "候选镜头（只选其中一个的一个静止瞬间）："}
+	for i, shot := range shots {
+		if facts := qwenShotStaticFacts(frame, shot); facts != "" {
+			lines = append(lines, fmt.Sprintf("候选%d：%s", i+1, facts))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func qwenShotStaticFacts(frame storyboardFrame, shot models.Shot) string {
 	// Emotion is deliberately excluded. The keyframe contract forbids abstract
 	// emotion, so handing it over as "the only Shot facts allowed" asked the model
 	// to write the exact wording the gate then rejected.
@@ -7426,9 +7494,33 @@ func (s *ProjectService) qwenStaticKeyframeContext(sc *models.Scene) string {
 		}
 	}
 	if len(parts) == 0 {
-		return strings.TrimSpace(shot.Description)
+		if desc := strings.TrimSpace(shot.Description); desc != "" {
+			parts = append(parts, desc)
+		}
+	}
+	// A start or end frame freezes that edge of the Shot, so its state is the
+	// visible pose to draw. Keyframes keep the Shot's general facts only.
+	state := ""
+	switch frame.Role {
+	case "start":
+		state = stripCameraMovementWording(shot.StartState)
+	case "end":
+		state = stripCameraMovementWording(shot.EndState)
+	}
+	if state != "" {
+		parts = append(parts, "定格时可见状态："+state)
 	}
 	return strings.Join(parts, "；")
+}
+
+func joinLinesNonEmpty(values ...string) string {
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		if value = strings.TrimSpace(value); value != "" {
+			kept = append(kept, value)
+		}
+	}
+	return strings.Join(kept, "\n")
 }
 
 func (s *ProjectService) currentSceneDirectorShots(sc *models.Scene) ([]models.Shot, error) {
@@ -7501,27 +7593,6 @@ func (s *ProjectService) sceneShotContext(sc *models.Scene) string {
 	return strings.Join(lines, "\n")
 }
 
-func (s *ProjectService) sceneOpeningDirectorContext(sc *models.Scene) string {
-	if sc == nil || sc.DirectorSourceStale {
-		return ""
-	}
-	shots, err := s.currentSceneDirectorShots(sc)
-	if err != nil || len(shots) == 0 {
-		return ""
-	}
-	shot := shots[0]
-	parts := []string{"静态开场关键帧只定格镜头1的起始表演瞬间，不表现后续动作、切镜或镜头运动"}
-	for _, field := range []struct{ label, value string }{
-		{"画面瞬间", shot.Description}, {"景别", shot.ShotType}, {"机位", shot.CameraAngle}, {"主要视觉焦点", shot.FocusSubject}, {"人物调度", shot.Blocking}, {"可见触发前状态", shot.StartState},
-		{"视线", shot.EyeLine}, {"演员姿态与表情", shot.Performance}, {"构图", shot.PromptCamera}, {"光线", shot.PromptLighting},
-	} {
-		if value := strings.TrimSpace(field.value); value != "" {
-			parts = append(parts, field.label+"："+value)
-		}
-	}
-	return strings.Join(parts, "；")
-}
-
 func (s *ProjectService) characterLookContextForScene(sc *models.Scene) string {
 	looks := s.sceneCharacterLooks(sc, false)
 	if len(looks) == 0 {
@@ -7571,8 +7642,8 @@ func (s *ProjectService) buildSceneImagePrompt(sc *models.Scene) string {
 	if prompt := strings.TrimSpace(sc.ImagePrompt); prompt != "" {
 		parts = append(parts, "当前分镜："+prompt)
 	}
-	if directorContext := s.sceneOpeningDirectorContext(sc); directorContext != "" {
-		parts = append(parts, "【已审核导演开场关键帧】"+directorContext)
+	if heading, directorContext := s.sceneStoryboardDirectorContext(sc); directorContext != "" {
+		parts = append(parts, heading+directorContext)
 	}
 	if negative := strings.TrimSpace(sc.NegativePrompt); negative != "" {
 		parts = append(parts, "【负向硬约束】画面中禁止出现："+negative)
@@ -7594,7 +7665,7 @@ func (s *ProjectService) buildQwenSceneExecutionPrompt(sc *models.Scene, referen
 	// Recompile historical verbose prompts at execution time as well. Binding is
 	// deterministic and idempotent, so old repeated reference prose is removed.
 	if len(referenceLines) > 0 {
-		prompt = ensureQwenSceneReferenceBindings(prompt, referenceLines)
+		prompt = ensureQwenSceneReferenceBindingsAs(prompt, referenceLines, storedQwenSceneBindingHeader(prompt))
 	} else {
 		prompt = compactStaticVisualPrompt(prompt, 1400)
 	}
@@ -8231,8 +8302,8 @@ func (s *ProjectService) generateClaimedSceneImage(sc *models.Scene, token strin
 	// already consumed by the explicit Qwen redesign action and must not be appended raw.
 	compiledScene := *sc
 	if engine != ImageEngineQwen21 {
-		if shotContext := strings.TrimSpace(s.sceneOpeningDirectorContext(sc)); shotContext != "" {
-			compiledScene.ImagePrompt = strings.TrimSpace(compiledScene.ImagePrompt) + "\n【已审核导演开场关键帧】\n" + shotContext
+		if heading, shotContext := s.sceneStoryboardDirectorContext(sc); strings.TrimSpace(shotContext) != "" {
+			compiledScene.ImagePrompt = strings.TrimSpace(compiledScene.ImagePrompt) + "\n" + heading + "\n" + strings.TrimSpace(shotContext)
 		}
 	}
 	prompt := buildH3StoryboardPrompt(&compiledScene, &p, lines)
