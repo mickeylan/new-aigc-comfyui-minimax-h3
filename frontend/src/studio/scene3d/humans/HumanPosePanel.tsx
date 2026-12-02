@@ -33,6 +33,13 @@ export interface HumanPosePanelProps {
   onMirror: () => void;
   onLookAt: (target: "camera" | { partnerId: string }) => void;
   onPinFeet: (pinned: boolean) => void;
+  /** 钉住双手、全身跟随、髋部旋转：给了回调才显示。 */
+  handsPinned?: boolean;
+  onPinHands?: (pinned: boolean) => void;
+  fullBody?: boolean;
+  onFullBody?: (on: boolean) => void;
+  hipsRotate?: boolean;
+  onHipsRotate?: (on: boolean) => void;
   onPair: (partnerId: string, id: PairPoseId) => void;
   onContact: (partnerId: string, limb: Limb, part: BodyPart) => void;
 }
@@ -40,7 +47,7 @@ export interface HumanPosePanelProps {
 const button = "rounded-md bg-white/5 px-2 py-1 text-[11px] text-white/70 hover:bg-white/10 disabled:opacity-40";
 const select = "w-full rounded-md border border-white/10 bg-black/30 px-1.5 py-1 text-[11px] text-white/80";
 
-export default function HumanPosePanel({ partners, cast = null, bakedCharacter = null, onLoadCast, onApplyCast, onReplaceStandard, attachments = [], onAttachment, feetPinned, disabled, onSingle, onHand, onMirror, onLookAt, onPinFeet, onPair, onContact }: HumanPosePanelProps) {
+export default function HumanPosePanel({ partners, cast = null, bakedCharacter = null, onLoadCast, onApplyCast, onReplaceStandard, attachments = [], onAttachment, feetPinned, disabled, onSingle, onHand, onMirror, onLookAt, onPinFeet, handsPinned = false, onPinHands, fullBody = true, onFullBody, hipsRotate = false, onHipsRotate, onPair, onContact }: HumanPosePanelProps) {
   const [partnerId, setPartnerId] = useState("");
   const [castName, setCastName] = useState("");
   const chosenCast = cast?.some(item => item.name === castName) ? castName : cast?.[0]?.name ?? "";
@@ -50,7 +57,7 @@ export default function HumanPosePanel({ partners, cast = null, bakedCharacter =
   const partner = partners.some(item => item.id === partnerId) ? partnerId : partners[0]?.id ?? "";
   return (
     <div className="space-y-2 rounded-md border border-white/10 p-2" data-testid="human-pose-panel">
-      <p className="text-[11px] leading-4 text-white/45">人体工具：绿球拖手脚（IK 自动弯肘膝），黄球拖髋部。预设只是起点，请再手动修正。</p>
+      <p className="text-[11px] leading-4 text-white/45">人体工具：绿球拖手脚，蓝球拖肘/膝（钉脚时只转膝盖朝向，不钉时抬大腿），橙球弯上身/转头，黄球拖髋部。坐凳子：先「钉住双脚」，再把黄球往下往后拖，然后用蓝球调膝盖。预设只是起点，请再手动修正。</p>
       {onApplyCast && (
         <div className="space-y-1" data-testid="human-cast">
           {bakedCharacter ? (
@@ -108,6 +115,13 @@ export default function HumanPosePanel({ partners, cast = null, bakedCharacter =
         <button type="button" disabled={disabled} className={`flex-1 ${button}`} onClick={() => onLookAt("camera")}>看镜头</button>
         <button type="button" disabled={disabled} aria-pressed={feetPinned} className={`flex-1 ${button} ${feetPinned ? "bg-emerald-500/25 text-emerald-100" : ""}`} onClick={() => onPinFeet(!feetPinned)}>{feetPinned ? "已钉脚" : "钉住双脚"}</button>
       </div>
+      {(onPinHands || onFullBody || onHipsRotate) && (
+        <div className="flex gap-1" data-testid="human-ik-options">
+          {onPinHands && <button type="button" disabled={disabled} aria-pressed={handsPinned} className={`flex-1 ${button} ${handsPinned ? "bg-emerald-500/25 text-emerald-100" : ""}`} onClick={() => onPinHands(!handsPinned)}>{handsPinned ? "已钉手" : "钉住双手"}</button>}
+          {onFullBody && <button type="button" disabled={disabled} aria-pressed={fullBody} title="拖手够不着时，锁骨和脊柱跟着前倾" className={`flex-1 ${button} ${fullBody ? "bg-emerald-500/25 text-emerald-100" : ""}`} onClick={() => onFullBody(!fullBody)}>{fullBody ? "全身跟随" : "只动手臂"}</button>}
+          {onHipsRotate && <button type="button" disabled={disabled} aria-pressed={hipsRotate} title="黄球：平移整个身体，或绕髋部旋转（转胯、侧身、躺倒）" className={`flex-1 ${button} ${hipsRotate ? "bg-emerald-500/25 text-emerald-100" : ""}`} onClick={() => onHipsRotate(!hipsRotate)}>{hipsRotate ? "髋：旋转" : "髋：平移"}</button>}
+        </div>
+      )}
       <div className="space-y-1 border-t border-white/10 pt-2">
         <div className="text-[11px] text-white/50">双人（当前人物为 A，不动；搭档 B 会被移到相应站位）</div>
         {partners.length === 0 ? (

@@ -7,11 +7,11 @@ import { bindWorldMatrices, canonicalChild, mirrorCanonical, primarySkinnedMesh,
 const v3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const worldPos = (n: THREE.Object3D) => n.getWorldPosition(v3());
 const worldQuat = (n: THREE.Object3D) => n.getWorldQuaternion(new THREE.Quaternion());
-function setWorldQuat(n: THREE.Object3D, q: THREE.Quaternion) {
+export function setWorldQuat(n: THREE.Object3D, q: THREE.Quaternion) {
   n.quaternion.copy(n.parent ? worldQuat(n.parent).invert().multiply(q) : q).normalize();
   n.updateWorldMatrix(false, true);
 }
-function aimSegment(bone: THREE.Bone, child: THREE.Object3D, desiredWorld: THREE.Vector3) {
+export function aimSegment(bone: THREE.Bone, child: THREE.Object3D, desiredWorld: THREE.Vector3) {
   const from = worldPos(child).sub(worldPos(bone));
   if (from.lengthSq() < 1e-10 || desiredWorld.lengthSq() < 1e-10) return;
   setWorldQuat(bone, new THREE.Quaternion().setFromUnitVectors(from.normalize(), desiredWorld.clone().normalize()).multiply(worldQuat(bone)));
@@ -22,7 +22,7 @@ export function characterToWorldDir(rig: HumanRig, local: THREE.Vector3) { retur
 export function characterToWorldPoint(rig: HumanRig, local: THREE.Vector3) { rig.root.updateWorldMatrix(true, false); return local.clone().applyMatrix4(rig.root.matrixWorld); }
 
 /** 绑定姿势下每根骨的世界旋转（由 boneInverses 还原，不依赖当前姿势）。 */
-function bindWorldQuats(rig: HumanRig) {
+export function bindWorldQuats(rig: HumanRig) {
   const mesh = primarySkinnedMesh(rig.root);
   const result = new Map<THREE.Bone, THREE.Quaternion>();
   if (!mesh) return result;
@@ -41,7 +41,7 @@ export function resetToBindPose(rig: HumanRig) {
 }
 
 export type Limb = `${Side}Arm` | `${Side}Leg`;
-function limbChain(rig: HumanRig, limb: Limb) {
+export function limbChain(rig: HumanRig, limb: Limb) {
   const side = limb.startsWith("left") ? "left" : "right";
   const arm = limb.endsWith("Arm");
   const names = (arm ? ["UpperArm", "ForeArm", "Hand"] : ["Thigh", "Shin", "Foot"]).map(n => `${side}${n}` as CanonicalBone);
@@ -53,6 +53,11 @@ function limbChain(rig: HumanRig, limb: Limb) {
  * 超出臂长时沿方向伸直到最远处，不拉伸骨骼。返回末端与目标的剩余距离（米）。
  */
 export function solveLimbIK(rig: HumanRig, limb: Limb, target: THREE.Vector3, poleLocal?: THREE.Vector3): number {
+  return solveLimbIKWithPole(rig, limb, target, characterToWorldDir(rig, poleLocal ?? (limb.endsWith("Arm") ? v3(0, -0.3, -1) : v3(0, 0, 1))));
+}
+
+/** 同 solveLimbIK，但肘/膝朝向直接给世界方向（全身 IK 用：人物躺倒、弯腰后仍按身体弯）。 */
+export function solveLimbIKWithPole(rig: HumanRig, limb: Limb, target: THREE.Vector3, poleWorld: THREE.Vector3): number {
   const [upper, lower, end] = limbChain(rig, limb);
   rig.root.updateMatrixWorld(true);
   const a = worldPos(upper), b = worldPos(lower), c = worldPos(end);
@@ -60,7 +65,7 @@ export function solveLimbIK(rig: HumanRig, limb: Limb, target: THREE.Vector3, po
   const toTarget = target.clone().sub(a);
   const dist = THREE.MathUtils.clamp(toTarget.length(), Math.abs(l1 - l2) + 1e-4, l1 + l2 - 1e-4);
   const axis = toTarget.lengthSq() > 1e-10 ? toTarget.normalize() : characterToWorldDir(rig, v3(0, -1, 0));
-  const pole = characterToWorldDir(rig, poleLocal ?? (limb.endsWith("Arm") ? v3(0, -0.3, -1) : v3(0, 0, 1)));
+  const pole = poleWorld.clone().normalize();
   pole.addScaledVector(axis, -pole.dot(axis));
   if (pole.lengthSq() < 1e-8) pole.copy(characterToWorldDir(rig, v3(0, 0, 1))).addScaledVector(axis, -axis.z);
   pole.normalize();

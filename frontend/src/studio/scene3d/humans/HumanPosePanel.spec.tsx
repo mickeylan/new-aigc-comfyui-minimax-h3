@@ -84,6 +84,20 @@ it('服装/道具剪影：只在给出回调时显示，已穿的标为按下', 
   expect(onAttachment).toHaveBeenCalledWith('sword');
 });
 
+it('全身 IK 选项：给了回调才显示，钉手/全身跟随/髋部旋转只发出意图', async () => {
+  await render();
+  expect(host.querySelector('[data-testid="human-ik-options"]')).toBeNull();
+  await act(async () => root!.unmount()); host.remove(); root = undefined;
+  const onPinHands = vi.fn(), onFullBody = vi.fn(), onHipsRotate = vi.fn();
+  await render({ onPinHands, onFullBody, onHipsRotate });
+  await act(async () => button('钉住双手').click());
+  await act(async () => button('全身跟随').click());
+  await act(async () => button('髋：平移').click());
+  expect(onPinHands).toHaveBeenCalledWith(true);
+  expect(onFullBody).toHaveBeenCalledWith(false);
+  expect(onHipsRotate).toHaveBeenCalledWith(true);
+});
+
 it('双人预设与接触作用于选中的搭档', async () => {
   const f = await render({ partners: [{ id: 'a', name: '林冲' }, { id: 'b', name: '鲁智深' }] });
   await choose('搭档', 'b');

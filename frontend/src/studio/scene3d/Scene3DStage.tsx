@@ -1004,6 +1004,10 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   // 人体工具（IK 手柄/预设/双人）：仅对可识别为人体骨架的模型开启。
   const [humanTools, setHumanTools] = useState(false);
   const [feetPinned, setFeetPinned] = useState(false);
+  const [handsPinned, setHandsPinned] = useState(false);
+  // 全身 IK 选项：拖手够不着时躯干跟随；黄球平移或旋转。换人物时保留用户的选择。
+  const [ikFullBody, setIkFullBody] = useState(true);
+  const [hipsRotate, setHipsRotate] = useState(false);
   // 选中对象是否有骨骼（决定「骨骼摆姿」入口是否可用）。
   const [selectedHasSkeleton, setSelectedHasSkeleton] = useState(false);
   // 动作目录（Toonflow CC0）：按需懒加载，避免把 1.2 MB 动作数据静态塞进主视口包。
@@ -1121,10 +1125,10 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       if (entry && skeleton && posingRef.current) {
         setPosingBones(fk.setTarget(entry.object) ? fk.boneCount : 0);
         const human = ikRef.current?.setTarget(entry.object) ?? false;
-        setHumanTools(human); setFeetPinned(false);
+        setHumanTools(human); setFeetPinned(false); setHandsPinned(false);
       } else {
         fk.clear();
-        ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false);
+        ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false);
         setPosingBones(0);
         setActiveBone(null);
       }
@@ -2492,7 +2496,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (followMoverEntry && moveAnimationIndex >= 0 && !clip) { setError('移动对象的动作片段已变化，请重新选择'); return; }
     let preview: AnimationPreview | null = null;
     if (clip && followMoverEntry) {
-      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
       transformRef.current?.detach();
       try {
         const pose = serializeBonePose(followMoverEntry.object);
@@ -2703,7 +2707,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     try {
       if (!scrubRef.current) {
         stopAnimation();
-        fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+        fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
         const mover = scrubPath ? scrubMover : undefined;
         const clip = mover?.object.animations[moveAnimationIndex];
         if (mover && moveAnimationIndex >= 0 && !clip) throw new Error('移动对象的动作片段已变化，请重新选择');
@@ -2970,7 +2974,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
       posingRef.current = false;
       setPosing(false);
       fk.clear();
-      ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false);
+      ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false);
       setPosingBones(0);
       setActiveBone(null);
       transformRef.current?.attach(entry.object);
@@ -2986,10 +2990,10 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     setPosingBones(fk.boneCount);
     setActiveBone(null);
     const human = ikRef.current?.setTarget(entry.object) ?? false;
-    setHumanTools(human); setFeetPinned(false);
+    setHumanTools(human); setFeetPinned(false); setHandsPinned(false);
     // 整体 gizmo 与骨骼 gizmo 同时出现会互相遮挡，摆姿时先收起来。
     transformRef.current?.detach();
-    setStatus(`骨骼摆姿已开启，点红球选骨（共 ${fk.boneCount} 根）${human ? "；绿球拖手脚、黄球拖髋部（IK）" : "；未识别为人体骨架，人体工具不可用"}`);
+    setStatus(`骨骼摆姿已开启，点红球选骨（共 ${fk.boneCount} 根）${human ? "；绿球拖手脚、蓝球拖肘膝、橙球弯上身/转头、黄球拖髋部（全身 IK）" : "；未识别为人体骨架，人体工具不可用"}`);
   }, []);
 
   // 人体工具统一入口：先记撤销检查点，改完骨骼后刷新 FK 红球与 IK 手柄。
@@ -4854,7 +4858,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (moveAnimationIndex >= 0 && !clip) { setError('移动对象的动作片段已变化，请重新选择'); return; }
     // Both local bone pose and world movement are evaluated from this one clock.
     if (clip) {
-      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+      fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
       transformRef.current?.detach();
       try {
         animationRef.current = { id: mover.id, pose: serializeBonePose(mover.object), preview: new AnimationPreview(mover.object, clip), pathClock: true };
@@ -4957,7 +4961,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     if (animationRef.current) { animationRef.current.preview.resume(); setAnimationState('playing'); return; }
     const clip = entry.object.animations[animationIndex];
     if (!clip) return;
-    fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
+    fkRef.current?.clear(); ikRef.current?.clear(); setHumanTools(false); setFeetPinned(false); setHandsPinned(false); posingRef.current = false; setPosing(false); setPosingBones(0); setActiveBone(null);
     transformRef.current?.detach();
     try {
       const pose = serializeBonePose(entry.object);
@@ -6487,7 +6491,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                   onReplaceStandard={objects.find((item) => item.id === selectedId)?.object.userData.standardHuman ? undefined : (id) => void replaceWithStandard(id)}
                   attachments={(() => { const selected = objects.find((item) => item.id === selectedId)?.object; return selected ? humanAttachmentIds(selected) : []; })()}
                   onAttachment={toggleAttachment}
-                  onSingle={(id: SinglePoseId) => editHuman(`套用「${singlePosePresets[id].label}」`, (rig) => { applySinglePreset(rig, id); if (feetPinned) { ikRef.current?.setFeetPinned(false); setFeetPinned(false); } })}
+                  onSingle={(id: SinglePoseId) => editHuman(`套用「${singlePosePresets[id].label}」`, (rig) => { applySinglePreset(rig, id); if (feetPinned || handsPinned) { ikRef.current?.setFeetPinned(false); ikRef.current?.setHandsPinned(false); setFeetPinned(false); setHandsPinned(false); } })}
                   onHand={(() => { const selected = objects.find((item) => item.id === selectedId)?.object; const rig = selected && resolveHumanRig(selected); return rig && hasFingers(rig) ? (side: "left" | "right" | "both", id: HandPoseId) => editHuman(`${side === "both" ? "双手" : side === "left" ? "左手" : "右手"}${handPosePresets[id].label}`, (human) => applyHandPreset(human, side, id)) : undefined; })()}
                   onMirror={() => editHuman("左右镜像", (rig) => mirrorPose(rig))}
                   onLookAt={(target) => editHuman(target === "camera" ? "看镜头" : "看向搭档", (rig) => {
@@ -6496,6 +6500,12 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
                     lookAtPose(rig, point);
                   })}
                   onPinFeet={(pinned) => { ikRef.current?.setFeetPinned(pinned); setFeetPinned(pinned); setStatus(pinned ? "已钉住双脚：拖黄球（髋部）时脚留在原地" : "已松开双脚"); }}
+                  handsPinned={handsPinned}
+                  onPinHands={(pinned) => { ikRef.current?.setHandsPinned(pinned); setHandsPinned(pinned); setStatus(pinned ? "已钉住双手：弯腰、拖髋时手留在原地（扶桌、撑地、搭膝）" : "已松开双手"); }}
+                  fullBody={ikFullBody}
+                  onFullBody={(on) => { ikRef.current?.setFullBody(on); setIkFullBody(on); setStatus(on ? "全身跟随：拖手够不着时锁骨与脊柱跟着前倾" : "只动手臂：拖手时躯干不动"); }}
+                  hipsRotate={hipsRotate}
+                  onHipsRotate={(on) => { ikRef.current?.setHipsMode(on ? "rotate" : "translate"); setHipsRotate(on); setStatus(on ? "黄球改为旋转：转胯、侧身、躺倒（钉住的手脚不动）" : "黄球改为平移"); }}
                   onPair={(partnerId: string, id: PairPoseId) => editHuman(`双人「${pairPosePresets[id].label}」`, (rig) => {
                     const partner = humanPartner(partnerId);
                     const note = reach(applyPairPreset(rig, partner.rig, id));
