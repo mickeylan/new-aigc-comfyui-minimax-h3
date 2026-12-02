@@ -1419,11 +1419,12 @@ func (s *TaskService) forcePortOf(params map[string]any) *int {
 	return nil
 }
 
-// isVideoTemplateCode 判断模板是否为视频生成模板（i2v/t2v/ref2v/first_last）
+// isVideoTemplateCode 判断模板是否为视频生成模板（i2v/t2v/ref2v/first_last/solarrenderer）
 func isVideoTemplateCode(code string) bool {
 	c := strings.ToLower(code)
 	return strings.Contains(c, "i2v") || strings.Contains(c, "t2v") ||
-		strings.Contains(c, "ref2v") || strings.Contains(c, "first_last")
+		strings.Contains(c, "ref2v") || strings.Contains(c, "first_last") ||
+		strings.Contains(c, "solarrenderer")
 }
 
 // runningVideoTaskCount 当前执行中/排队中的视频任务数（全局，跨项目与手动任务）

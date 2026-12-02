@@ -2237,7 +2237,7 @@ func (s *ProjectService) buildSceneVideoSpec(sc *models.Scene, pid string, templ
 // buildVideoFilesForTemplate 根据模板构建所需文件映射；不支持的模板返回 nil。
 func (s *ProjectService) buildVideoFilesForTemplate(sc *models.Scene, pid, tplCode string) map[string][]FileMeta {
 	switch tplCode {
-	case "minimax_h3_i2v", "minimax_h3_storyboard_candidates_selflift":
+	case "minimax_h3_i2v", "minimax_h3_storyboard_candidates_selflift", h3SolarRendererTemplate:
 		firstImg := strings.TrimSpace(sc.VideoFirstFrameImg)
 		if firstImg == "" && storyboardVideoRole(sc) == "start" {
 			firstImg = sc.ImageFile
@@ -6144,7 +6144,7 @@ var officialH3LaterShotPattern = regexp.MustCompile(`\[Shot\s+([2-9][0-9]*)\]\s+
 
 func isH3VideoPromptTemplate(template string) bool {
 	switch template {
-	case "minimax_h3_t2v", "minimax_h3_i2v", "minimax_h3_first_last", "minimax_h3_ref2v", "minimax_h3_ref2v_single", h3CombatRef2VTemplate, h3AudioDrivenRef2VTemplate, h3AudioDrivenT8EnhancedTemplate, h3VideoThenAudioMuxTemplate:
+	case "minimax_h3_t2v", "minimax_h3_i2v", "minimax_h3_first_last", "minimax_h3_ref2v", "minimax_h3_ref2v_single", h3CombatRef2VTemplate, h3AudioDrivenRef2VTemplate, h3AudioDrivenT8EnhancedTemplate, h3VideoThenAudioMuxTemplate, h3SolarRendererTemplate:
 		return true
 	default:
 		return false
@@ -8734,7 +8734,7 @@ func (s *ProjectService) GenerateSceneVideo(p *models.Project, sc *models.Scene)
 				files["ref_images"] = append(files["ref_images"], refFiles...)
 			}
 		}
-		if code == h3Ref2V3DTemplate {
+		if code == h3Ref2V3DTemplate || code == h3SolarRendererTemplate {
 			if ref3D := ref3DFiles; ref3D != nil {
 				if files == nil {
 					files = map[string][]FileMeta{}
@@ -8756,7 +8756,9 @@ func (s *ProjectService) GenerateSceneVideo(p *models.Project, sc *models.Scene)
 	if scene3DRefVideo(sc) != "" {
 		// 选了 3D 结构参考视频：只有 Ref2V 家族有 ref_videos 通路。别静默丢掉参考，
 		// 首尾帧/武戏专用/纯文生视频一律明确拒绝。
-		if requestedTemplate == "" || isH3Ref2VTemplate(requestedTemplate) {
+		if requestedTemplate == h3SolarRendererTemplate {
+			// SolarRenderer 自带结构视频通路，保持用户选择。
+		} else if requestedTemplate == "" || isH3Ref2VTemplate(requestedTemplate) {
 			requestedTemplate = h3Ref2V3DTemplate
 		} else {
 			return fmt.Errorf("场景 %d 的模板 %s 没有 3D 视频参考通路；请改用参考生视频模板或清掉 3D 参考视频", sc.Order, requestedTemplate)
@@ -8778,6 +8780,15 @@ func (s *ProjectService) GenerateSceneVideo(p *models.Project, sc *models.Scene)
 		videoFiles, err = s.attachReviewedSceneAudio(sc, videoFiles)
 		if err != nil {
 			return err
+		}
+	}
+	if tplCode == h3SolarRendererTemplate {
+		// 在目录能力校验之前报出具体缺什么。
+		if len(videoFiles["ref_videos"]) == 0 {
+			return fmt.Errorf("场景 %d 的 SolarRenderer 模板需要 3D 结构视频；请先选择 3D 编辑器导出的 24fps 结构视频", sc.Order)
+		}
+		if len(videoFiles["first_frame"]) == 0 {
+			return fmt.Errorf("场景 %d 的 SolarRenderer 模板缺少首帧；请手动指定首帧，或将分镜图的视频角色设为 start", sc.Order)
 		}
 	}
 	duration := normalizeSceneDuration(sc.Duration)
@@ -8806,6 +8817,15 @@ func (s *ProjectService) GenerateSceneVideo(p *models.Project, sc *models.Scene)
 		if len(videoFiles["first_frame"]) == 0 {
 			return fmt.Errorf("场景 %d 所选图生视频模板缺少首帧；请手动指定首帧，或将分镜图的视频角色设为 start", sc.Order)
 		}
+	}
+	if tplCode == h3SolarRendererTemplate {
+		structure := s.solarRendererStructureInfo(videoFiles)
+		if err := validateSolarRendererInputs(sc.Order, solarRendererFrameCount(duration), structure); err != nil {
+			return err
+		}
+		_, solarRefLines, _ := s.sceneVideoContinuityReferences(sc, pid)
+		promptText = buildSolarRendererPrompt(promptText, solarRendererConditionForMode(structure.Mode), solarRefLines, dialogues)
+		videoW, videoH = solarRendererVideoSize(p.AspectRatio)
 	}
 	if tplCode == "minimax_h3_first_last" {
 		if len(videoFiles["first_frame"]) == 0 {

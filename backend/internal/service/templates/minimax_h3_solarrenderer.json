@@ -1,0 +1,226 @@
+{
+  "name": "SolarRenderer 白模渲染视频（3D 结构 + 首帧）",
+  "code": "minimax_h3_solarrenderer",
+  "description": "SolarRenderer（Enderfga/SolarRenderer）在 MiniMax-H3 Ref2VA 上加控制 LoRA 与四步 LoRA：3D 编辑器导出的 24fps 结构视频逐帧决定布局、人物姿态动作与机位，首帧决定画面外观，四步出片。需要 ComfyUI 安装 SolarRenderer 自定义节点，models/loras/minimax-h3/ 下放 solarrenderer_4step_lora 与 solarrenderer_control_lora。只出画面不出声音；没有参考图通路，角色一致性靠首帧。",
+  "inputs": [
+    {
+      "key": "prompt",
+      "type": "prompt",
+      "label": "SolarRenderer prompt",
+      "required": true
+    },
+    {
+      "key": "first_frame",
+      "type": "image",
+      "label": "首帧图片",
+      "required": true
+    },
+    {
+      "key": "ref_videos",
+      "type": "videos",
+      "label": "3D 结构视频（24fps）",
+      "required": true,
+      "max_count": 1
+    },
+    {
+      "key": "width",
+      "type": "int",
+      "label": "宽度",
+      "default": 1344,
+      "min": 256,
+      "max": 2048,
+      "step": 32
+    },
+    {
+      "key": "height",
+      "type": "int",
+      "label": "高度",
+      "default": 768,
+      "min": 256,
+      "max": 2048,
+      "step": 32
+    },
+    {
+      "key": "duration",
+      "type": "float",
+      "label": "Duration",
+      "default": 5,
+      "min": 1,
+      "max": 15
+    },
+    {
+      "key": "seed",
+      "type": "int",
+      "label": "Seed",
+      "default": -1,
+      "min": -1
+    }
+  ],
+  "workflow": {
+    "1": {
+      "inputs": {
+        "unet_name": "minimax-h3\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "class_type": "UNETLoader",
+      "_meta": {"title": "H3 Ref2VA（SolarRenderer 的训练底模）"}
+    },
+    "2": {
+      "inputs": {
+        "model": ["1", 0],
+        "lora_name": "minimax-h3\\solarrenderer_4step_lora.safetensors",
+        "strength": 1
+      },
+      "class_type": "SolarRendererLoraLoader",
+      "_meta": {"title": "SolarRenderer 四步 LoRA"}
+    },
+    "3": {
+      "inputs": {
+        "model": ["2", 0],
+        "lora_name": "minimax-h3\\solarrenderer_control_lora.safetensors",
+        "strength": 1
+      },
+      "class_type": "SolarRendererLoraLoader",
+      "_meta": {"title": "SolarRenderer 控制 LoRA"}
+    },
+    "21": {
+      "inputs": {
+        "model": ["3", 0],
+        "backend": "auto"
+      },
+      "class_type": "SolarRendererFastAttention",
+      "_meta": {"title": "SolarRenderer Fast Attention"}
+    },
+    "4": {
+      "inputs": {
+        "model": ["21", 0],
+        "seed": "{{seed}}"
+      },
+      "class_type": "SolarRendererModel",
+      "_meta": {"title": "SolarRenderer Model（静音音轨）"}
+    },
+    "5": {
+      "inputs": {
+        "clip_name": "minimax-h3\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "class_type": "CLIPLoader",
+      "_meta": {"title": "Load CLIP"}
+    },
+    "6": {
+      "inputs": {
+        "vae_name": "minimax_h3\\minimax_h3_video_vae_fp16.safetensors"
+      },
+      "class_type": "VAELoader",
+      "_meta": {"title": "Load VAE"}
+    },
+    "7": {
+      "inputs": {
+        "file": "{{vid:ref_video_0}}"
+      },
+      "class_type": "LoadVideo",
+      "_meta": {"title": "加载 3D 结构视频"}
+    },
+    "8": {
+      "inputs": {
+        "video": ["7", 0]
+      },
+      "class_type": "GetVideoComponents",
+      "_meta": {"title": "拆出结构帧"}
+    },
+    "9": {
+      "inputs": {
+        "image": "{{img:first_frame}}"
+      },
+      "class_type": "LoadImage",
+      "_meta": {"title": "加载首帧"}
+    },
+    "10": {
+      "inputs": {
+        "clip": ["5", 0],
+        "vae": ["6", 0],
+        "structure": ["8", 0],
+        "first_frame": ["9", 0],
+        "prompt": "{{prompt}}",
+        "width": "{{width}}",
+        "height": "{{height}}",
+        "length": "{{length}}"
+      },
+      "class_type": "SolarRendererConditioning",
+      "_meta": {"title": "SolarRenderer Conditioning"}
+    },
+    "11": {
+      "inputs": {
+        "sampler_name": "lcm"
+      },
+      "class_type": "KSamplerSelect",
+      "_meta": {"title": "KSamplerSelect"}
+    },
+    "12": {
+      "inputs": {
+        "steps": 4
+      },
+      "class_type": "SolarRendererSigmas",
+      "_meta": {"title": "SolarRenderer Sigmas（四步）"}
+    },
+    "13": {
+      "inputs": {
+        "noise_seed": "{{seed}}"
+      },
+      "class_type": "RandomNoise",
+      "_meta": {"title": "RandomNoise"}
+    },
+    "14": {
+      "inputs": {
+        "model": ["4", 0],
+        "conditioning": ["10", 0]
+      },
+      "class_type": "BasicGuider",
+      "_meta": {"title": "BasicGuider"}
+    },
+    "15": {
+      "inputs": {
+        "noise": ["13", 0],
+        "guider": ["14", 0],
+        "sampler": ["11", 0],
+        "sigmas": ["12", 0],
+        "latent_image": ["10", 1]
+      },
+      "class_type": "SamplerCustomAdvanced",
+      "_meta": {"title": "SamplerCustomAdvanced"}
+    },
+    "16": {
+      "inputs": {
+        "av_latent": ["15", 0]
+      },
+      "class_type": "LTXVSeparateAVLatent",
+      "_meta": {"title": "拆出视频 latent"}
+    },
+    "18": {
+      "inputs": {
+        "samples": ["16", 0],
+        "vae": ["6", 0]
+      },
+      "class_type": "VAEDecode",
+      "_meta": {"title": "VAE Decode"}
+    },
+    "19": {
+      "inputs": {
+        "frame_rate": 24,
+        "loop_count": 0,
+        "filename_prefix": "minimax/{{task_id}}",
+        "format": "video/h264-mp4",
+        "pix_fmt": "yuv420p",
+        "crf": 19,
+        "save_metadata": true,
+        "trim_to_audio": false,
+        "pingpong": false,
+        "save_output": true,
+        "images": ["18", 0]
+      },
+      "class_type": "VHS_VideoCombine",
+      "_meta": {"title": "Video Combine 🎥🅥🅗🅢"}
+    }
+  }
+}
