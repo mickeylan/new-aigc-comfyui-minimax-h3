@@ -1,15 +1,21 @@
-// 人物服装/道具剪影：长袍长裙、披风、斗笠，以及右手的剑、刀、长枪、棍。
+// 人物服装/道具剪影：长袍长裙、披风、斗笠，贴身的上衣/背心/护甲/长裤/短裤，以及右手的剑、刀、长枪、棍。
 // 都是与人物共用骨架的蒙皮网格，几何按人物“绑定姿势”现量（身体顶点与关节），
 // 所以随摆姿、导演动作一起动，白模分色时也跟着人物上色，存档时作为普通蒙皮网格进 GLB。
 // 只表达轮廓，不代表布料、花纹或颜色。
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { primarySkinnedMesh, resolveHumanRig, type CanonicalBone, type HumanRig } from "./humanRig";
+import { buildFittedGarment, type FittedGarmentId } from "./fittedGarments";
 
 export const humanAttachments = {
   robe: { label: "长袍/长裙", kind: "outfit" },
   cape: { label: "披风", kind: "outfit" },
   hat: { label: "斗笠", kind: "outfit" },
+  shirt: { label: "长袖上衣", kind: "fitted" },
+  vest: { label: "背心", kind: "fitted" },
+  armor: { label: "护甲", kind: "fitted" },
+  pants: { label: "长裤", kind: "fitted" },
+  shorts: { label: "短裤", kind: "fitted" },
   sword: { label: "剑", kind: "prop" },
   saber: { label: "刀", kind: "prop" },
   spear: { label: "长枪", kind: "prop" },
@@ -17,6 +23,9 @@ export const humanAttachments = {
 } as const;
 export type HumanAttachmentId = keyof typeof humanAttachments;
 const isAttachmentId = (value: unknown): value is HumanAttachmentId => typeof value === "string" && Object.hasOwn(humanAttachments, value);
+const isFitted = (id: HumanAttachmentId): id is FittedGarmentId => humanAttachments[id].kind === "fitted";
+// 同一部位只穿一件：长裤和短裤互换。
+const exclusive: Partial<Record<HumanAttachmentId, HumanAttachmentId[]>> = { pants: ["shorts"], shorts: ["pants"] };
 
 type Weights = Array<[CanonicalBone, number]>;
 type P3 = [number, number, number];
@@ -35,6 +44,7 @@ interface BindFrame {
   body: THREE.Vector3[];
   head: THREE.Vector3[];
   toMesh(p: THREE.Vector3): THREE.Vector3;
+  toFrame(p: THREE.Vector3): THREE.Vector3;
 }
 
 function bindFrame(rig: HumanRig, mesh: THREE.SkinnedMesh): BindFrame {
@@ -76,7 +86,7 @@ function bindFrame(rig: HumanRig, mesh: THREE.SkinnedMesh): BindFrame {
   }
   if (!(top - floor > 0.3)) throw new Error("人物网格高度无效，不能添加服装/道具剪影");
   return {
-    rig, mesh, height: top - floor, floor, body, head,
+    rig, mesh, height: top - floor, floor, body, head, toFrame,
     joint: name => { const p = jointLocal(rig.bones.get(name)); return p && toFrame(p); },
     toMesh: p => origin.clone().addScaledVector(left, p.x).addScaledVector(up, p.y).addScaledVector(forward, p.z),
   };
@@ -189,7 +199,7 @@ const at = (geometry: THREE.BufferGeometry, y: number) => geometry.translate(0, 
 const box = (wide: number, along: number, thin: number, y: number) => at(new THREE.BoxGeometry(wide, along, thin), y);
 const rod = (radius: number, length: number, y: number, segments = 10) => at(new THREE.CylinderGeometry(radius, radius, length, segments), y);
 
-const builders: Record<HumanAttachmentId, (f: BindFrame) => Part> = {
+const builders: Record<Exclude<HumanAttachmentId, FittedGarmentId>, (f: BindFrame) => Part> = {
   robe, cape, hat,
   sword: f => prop(f, [rod(0.016, 0.19, 0.005), box(0.09, 0.02, 0.03, 0.11), box(0.035, 0.74, 0.008, 0.49)]),
   saber: f => prop(f, [rod(0.017, 0.24, 0), rod(0.045, 0.012, 0.125, 16), box(0.05, 0.7, 0.008, 0.48)]),
@@ -227,18 +237,28 @@ export function wearHumanAttachment(root: THREE.Object3D, id: HumanAttachmentId)
   if (humanAttachments[id].kind === "prop") {
     for (const other of humanAttachmentIds(root)) if (humanAttachments[other].kind === "prop") removeHumanAttachment(root, other);
   }
+  for (const other of exclusive[id] ?? []) removeHumanAttachment(root, other);
   root.updateMatrixWorld(true);
   const frame = bindFrame(rig, mesh);
-  const part = builders[id](frame);
   const bones = mesh.skeleton.bones;
-  const position = new Float32Array(part.points.length * 3), skinIndex = new Uint16Array(part.points.length * 4), skinWeight = new Float32Array(part.points.length * 4);
-  const hips = bones.indexOf(rig.bones.get("hips")!);
-  part.points.forEach((point, i) => {
-    position.set(frame.toMesh(point).toArray() as P3, i * 3);
-    const influences = part.weights[i]!
+  let points: THREE.Vector3[], skins: Array<Array<readonly [number, number]>>, index: number[];
+  if (isFitted(id)) {
+    // 贴身衣物直接在身体网格局部坐标里生成，权重逐顶点抄身体。
+    ({ points, skin: skins, index } = buildFittedGarment(frame, id));
+  } else {
+    const part = builders[id](frame);
+    points = part.points.map(point => frame.toMesh(point));
+    skins = part.weights.map(weights => weights
       .map(([name, weight]) => [bones.indexOf(rig.bones.get(name)!), weight] as const)
       .filter(([index, weight]) => index >= 0 && weight > 1e-4)
-      .sort((a, b) => b[1] - a[1]).slice(0, 4);
+      .sort((a, b) => b[1] - a[1]).slice(0, 4));
+    index = part.index;
+  }
+  const position = new Float32Array(points.length * 3), skinIndex = new Uint16Array(points.length * 4), skinWeight = new Float32Array(points.length * 4);
+  const hips = bones.indexOf(rig.bones.get("hips")!);
+  points.forEach((point, i) => {
+    position.set(point.toArray() as P3, i * 3);
+    const influences = skins[i]!;
     const total = influences.reduce((sum, [, weight]) => sum + weight, 0);
     if (!total) { skinIndex[i * 4] = hips; skinWeight[i * 4] = 1; return; }
     influences.forEach(([index, weight], k) => { skinIndex[i * 4 + k] = index; skinWeight[i * 4 + k] = weight / total; });
@@ -247,10 +267,11 @@ export function wearHumanAttachment(root: THREE.Object3D, id: HumanAttachmentId)
   geometry.setAttribute("position", new THREE.BufferAttribute(position, 3));
   geometry.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIndex, 4));
   geometry.setAttribute("skinWeight", new THREE.BufferAttribute(skinWeight, 4));
-  geometry.setIndex(part.index);
+  geometry.setIndex(index);
   geometry.computeVertexNormals();
   const prop = humanAttachments[id].kind === "prop";
-  const attachment = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ color: prop ? 0x8d959c : 0xaeb6bd, roughness: 0.85, side: THREE.DoubleSide }));
+  // 贴身衣物是闭合壳，单面渲染，免得内层透过身体闪烁。
+  const attachment = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial({ color: prop ? 0x8d959c : 0xaeb6bd, roughness: 0.85, side: isFitted(id) ? THREE.FrontSide : THREE.DoubleSide }));
   attachment.name = `humanAttachment:${id}`;
   attachment.userData.humanAttachment = id;
   attachment.frustumCulled = false;
