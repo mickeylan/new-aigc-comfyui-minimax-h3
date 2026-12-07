@@ -138,11 +138,28 @@ export function validateSceneDesign(value: unknown, context: StudioExecutionCont
   return plan;
 }
 
+/** Per model call, not per whole design: a retrieval round must not eat the next call's budget.
+ * The backend stops MiniMax at 270s with a readable reason, so this only catches a stuck connection. */
+export const SCENE_DESIGN_CALL_TIMEOUT_MS = 300000;
+
+/** Local pre-search terms taken from what the user and the bound scene already name (props, location),
+ * so the first call usually has real catalog assets and skips an "asset_queries" round trip. */
+export function sceneDesignPreSearchTerms(command: string, story?: SceneDesignStory): string[] {
+  const terms = new Set<string>();
+  const add = (text: string) => text.split(/[\s,，、;；。.!！?？:：/|（）()「」“”"'《》]+|[里的在和与把着了个及]/).map(part => part.trim())
+    .filter(part => part.length >= 2 && part.length <= 8).forEach(part => terms.add(part));
+  if (story) [story.primary, ...story.related].forEach(scene => { if (scene) { add(scene.props); add(scene.location); } });
+  if (story?.location) add(story.location);
+  add(command);
+  return [...terms].slice(0, 8);
+}
+
 export async function requestSceneDesign(command: string, history: SceneDesignMessage[], snapshot: SceneDesignSnapshot, signal: AbortSignal, status: (text: string) => void,
-  post = async (body: unknown) => {
+  post = async (body: unknown, callSignal: AbortSignal = signal) => {
     const raw = JSON.stringify(body);
     if (new TextEncoder().encode(raw).byteLength > 2 * 1024 * 1024) throw Error('建景请求超过2MiB，未发送');
-    const response = await fetch('/api/studio/scene-design/plan', { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: raw });
+    // Aborting this fetch closes the connection; the backend then cancels its model call too.
+    const response = await fetch('/api/studio/scene-design/plan', { method: 'POST', signal: callSignal, headers: { 'Content-Type': 'application/json' }, body: raw });
     const data = await response.json();
     if (!response.ok) throw Error(data?.error || `AI建景失败 HTTP ${response.status}`);
     return data;
@@ -154,11 +171,34 @@ export async function requestSceneDesign(command: string, history: SceneDesignMe
   const turns = history.map(message => ({ ...message }));
   const userTexts = [command, ...history.filter(message => message.role === 'user').map(message => message.content)];
   const searched = new Set<string>();
+  signal.throwIfAborted();
+  const preTerms = sceneDesignPreSearchTerms(command, binding?.story);
+  if (preTerms.length) {
+    status('正在本地预检索素材…');
+    const found = (await searchSceneDesignAssets(preTerms)).filter(asset => !context.assets.some(existing => existing.id === asset.id));
+    signal.throwIfAborted();
+    if (found.length && context.assets.length + found.length <= 512) {
+      context.assets = [...context.assets, ...found];
+      turns.push({ role: 'assistant', content: `系统已按需求本地预检索素材：${preTerms.join('、')}。结果已加入context.assets，${found.length}项；够用就直接设计，不足再用asset_queries补充检索。` });
+    }
+  }
+  const call = async (body: unknown, label: string, index: number) => {
+    const controller = new AbortController(), started = Date.now();
+    const stop = () => controller.abort(signal.reason); signal.addEventListener('abort', stop);
+    const show = () => status(`${label}（第${index}次调用，已等待${Math.floor((Date.now() - started) / 1000)}秒）`);
+    show(); const ticker = setInterval(show, 1000);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<never>((_, reject) => { timer = setTimeout(() => {
+      controller.abort(); reject(Error(`AI建景第${index}次调用等待超过${SCENE_DESIGN_CALL_TIMEOUT_MS / 1000}秒，已取消，后端模型调用同步停止；可在「平台设置」调低思考深度后重试`));
+    }, SCENE_DESIGN_CALL_TIMEOUT_MS); });
+    try { return await Promise.race([post(body, controller.signal), timedOut]); }
+    finally { clearInterval(ticker); clearTimeout(timer); signal.removeEventListener('abort', stop); }
+  };
   // At most three calls including catalog retrieval, never an unbounded autonomous loop.
   for (let step = 0; step < 3; step++) {
     signal.throwIfAborted();
-    status(step ? 'AI正在根据素材检索结果设计…' : 'AI正在设计布景…');
-    const reply = await post(binding ? { command, history: turns, context, templates, source: binding.source, story_revision: binding.story.revision } : { command, history: turns, context, templates });
+    const reply = await call(binding ? { command, history: turns, context, templates, source: binding.source, story_revision: binding.story.revision } : { command, history: turns, context, templates },
+      step ? 'AI正在根据素材检索结果设计' : 'AI正在设计布景', step + 1);
     signal.throwIfAborted();
     if (reply.persisted !== false || reply.applied !== false || reply.validation !== 'structure_and_catalog_references_only') throw Error('AI建景响应缺少未应用状态或验证边界');
     if (binding && reply.story?.revision !== binding.story.revision) throw Error('AI建景所读剧情与预览不一致，请重新读取剧情来源');

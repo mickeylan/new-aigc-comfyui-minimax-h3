@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -222,8 +223,14 @@ func (s *Service) HandlePlanStudioSceneDesign(c *gin.Context) {
 	}
 	shape := studioDesignPlan{Objects: []studioExecutionObject{{}}, Questions: []string{}, AssetQueries: []string{}, RemoveIDs: []string{}, Facts: []string{}, SourceFacts: []studioDesignSourceFact{{}}, Assumptions: []string{}, Limitations: []string{}}
 	data, _ := json.Marshal(gin.H{"request": gin.H{"command": req.Command, "history": req.History, "context": req.Context, "templates": req.Templates, "story": story}, "output_shape": shape, "template_shape": studioDesignPlacement{Position: []float64{0, 0, 0}}})
-	output, err := s.TextProviderFact.Chat(studioSceneDesignPrompt+studioSceneDesignStoryPrompt, string(data))
+	// 浏览器取消或关闭页面时请求 ctx 结束，模型调用随之中止，不再白白占用额度。
+	output, err := s.TextProviderFact.ChatContext(c.Request.Context(), studioSceneDesignPrompt+studioSceneDesignStoryPrompt, string(data))
 	if c.Request.Context().Err() != nil {
+		return
+	}
+	var timeout textTimeoutError
+	if errors.As(err, &timeout) {
+		c.JSON(504, gin.H{"error": "AI建景超时：" + timeout.Error()})
 		return
 	}
 	if err != nil {

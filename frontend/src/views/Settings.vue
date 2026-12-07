@@ -108,6 +108,18 @@
             <label for="minimax_coding_model">模型名称</label>
             <input id="minimax_coding_model" v-model="form.minimax_coding_model" type="text" class="input" placeholder="MiniMax-M2.5" />
           </div>
+          <div class="field">
+            <label for="minimax_coding_reasoning_effort">思考深度</label>
+            <select id="minimax_coding_reasoning_effort" v-model="form.minimax_coding_reasoning_effort" class="input">
+              <option value="">不指定（模型默认）</option>
+              <option value="low">low（最快）</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max（最慢）</option>
+            </select>
+            <div class="field-hint">MiniMax-M4 / M3.1-Flash 不指定时按 max 思考，最慢；M3 会忽略此项。思考越深单次越慢，超过 4 分半会直接报错停止。</div>
+          </div>
         </div>
       </div>
 

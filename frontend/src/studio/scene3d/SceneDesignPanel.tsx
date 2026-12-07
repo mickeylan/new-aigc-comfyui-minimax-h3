@@ -91,7 +91,7 @@ export default function SceneDesignPanel({ disabled, sceneKey, host, request = r
     setPending(true); setError(''); setProposal(null); setApplied(false); setStatus('正在读取当前场景…');
     const nextHistory: SceneDesignMessage[] = [...history, { role: 'user', content: command }];
     setHistory(nextHistory); setInput('');
-    const timeout = window.setTimeout(() => { if (current()) { setError('AI建景等待超时，未应用场景'); cancel(); } }, 390000);
+    // 超时按每次模型调用计（requestSceneDesign 内），状态栏显示第几次调用和已等秒数。
     try {
       const snapshot = await host.capture(); if (!current()) return;
       const result = await request(command, history, snapshot, operation.signal, text => { if (current()) setStatus(text); }, undefined, binding ?? undefined);
@@ -105,7 +105,7 @@ export default function SceneDesignPanel({ disabled, sceneKey, host, request = r
       if (plan.questions.length) setStatus(`只需回答关键问题，AI会继续设计${binding ? '' : '；如需按剧情设计，请在「选择剧情来源」中选择，无需粘贴原文'}`);
       else { setProposal(result); setStatus('AI已给出静态建景草稿；确认整体应用即可，无需逐项配置'); }
     } catch (cause) { if (current()) { setError(message(cause)); setStatus('本轮未应用；可直接补充要求重试'); } }
-    finally { window.clearTimeout(timeout); if (current()) { setPending(false); controller.current = null; } }
+    finally { if (current()) { setPending(false); controller.current = null; } }
   }
   async function apply() {
     if (!proposal || pending || unavailable.current) return;

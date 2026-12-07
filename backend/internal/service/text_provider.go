@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -58,6 +59,8 @@ type LlamaProviderConfig struct {
 	BaseURL string `json:"base_url"` // 例如 http://localhost:8080/v1
 	Model   string `json:"model"`
 	APIKey  string `json:"-"` // 本地 llama.cpp 可为空；在线 OpenAI 兼容服务使用 Bearer 鉴权
+	// ReasoningEffort 为空时不发送，由模型用自己的默认档位（MiniMax-M4/M3.1-Flash 默认 max，最慢）。
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // Configured 判断配置是否完整
@@ -77,6 +80,45 @@ type LlamaProvider struct {
 	defaultModel string
 	// stream 请求 SSE 流式返回：推理模型先长时间思考，非流式时连接上几十秒没有任何字节。
 	stream bool
+	// 流式请求不用 http.Client 的整体超时（还在出字也会被切断），改为：
+	// idle 内一个字节都没收到才放弃；total 是单次调用上限，须短于前端等待（多为 5 分钟）。
+	idle, total  time.Duration
+	reasoningKey string
+}
+
+const (
+	textStreamIdleTimeout  = 90 * time.Second
+	textStreamTotalTimeout = 270 * time.Second
+)
+
+// textTimeoutError 表示本次调用已等满时限。重试只会让用户再等一遍，所以 Chat 不重试它。
+type textTimeoutError struct{ msg string }
+
+func (e textTimeoutError) Error() string { return e.msg }
+
+var (
+	errTextIdleTimeout  = errors.New("text stream idle timeout")
+	errTextTotalTimeout = errors.New("text stream total timeout")
+)
+
+func noTextRetry(ctx context.Context, err error) bool {
+	var timeout textTimeoutError
+	return ctx.Err() != nil || errors.As(err, &timeout)
+}
+
+// idleReader 每读到数据就把空闲计时器往后推；思考片段同样算有动静。
+type idleReader struct {
+	r     io.Reader
+	timer *time.Timer
+	d     time.Duration
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.d)
+	}
+	return n, err
 }
 
 // IGetter 设置读取接口（兼容 VolcClient 的 db 方式）
@@ -92,6 +134,9 @@ func NewLlamaProvider(db IGetter) *LlamaProvider {
 func NewMiniMaxCodingProvider(db IGetter) *LlamaProvider {
 	p := newOpenAICompatibleProvider(db, "MiniMax Coding Plan", SettingMiniMaxBaseURL, SettingMiniMaxModel, SettingMiniMaxAPIKey, "", DefaultMiniMaxModel)
 	p.stream = true
+	p.httpc = &http.Client{}
+	p.idle, p.total = textStreamIdleTimeout, textStreamTotalTimeout
+	p.reasoningKey = SettingMiniMaxReasoningEffort
 	return p
 }
 
@@ -122,7 +167,18 @@ const (
 	SettingMiniMaxBaseURL = "minimax_coding_base_url"
 	SettingMiniMaxModel   = "minimax_coding_model"
 	DefaultMiniMaxModel   = "MiniMax-M2.5"
+	// SettingMiniMaxReasoningEffort 是 MiniMax 的思考深度（OpenAI 兼容 reasoning_effort），空值表示不发送。
+	SettingMiniMaxReasoningEffort = "minimax_coding_reasoning_effort"
 )
+
+// ValidReasoningEffort 只接受 MiniMax 文档列出的档位；none 会被接口拒绝，所以不在其中。
+func ValidReasoningEffort(value string) bool {
+	switch value {
+	case "", "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
 
 // Config 从平台设置读取 llama.cpp 配置
 func (l *LlamaProvider) Config() LlamaProviderConfig {
@@ -138,10 +194,17 @@ func (l *LlamaProvider) Config() LlamaProviderConfig {
 	if l.apiKeyKey != "" {
 		apiKey = get(l.apiKeyKey, "")
 	}
+	effort := ""
+	if l.reasoningKey != "" {
+		if value := strings.TrimSpace(get(l.reasoningKey, "")); ValidReasoningEffort(value) {
+			effort = value
+		}
+	}
 	return LlamaProviderConfig{
-		BaseURL: get(l.baseURLKey, l.defaultURL),
-		Model:   get(l.modelKey, l.defaultModel),
-		APIKey:  apiKey,
+		BaseURL:         get(l.baseURLKey, l.defaultURL),
+		Model:           get(l.modelKey, l.defaultModel),
+		APIKey:          apiKey,
+		ReasoningEffort: effort,
 	}
 }
 
@@ -151,10 +214,11 @@ func (l *LlamaProvider) Name() string {
 
 // OpenAI-compatible request/response types
 type openAIChatReq struct {
-	Model          string                 `json:"model"`
-	Messages       []openAIRequestMessage `json:"messages"`
-	Stream         bool                   `json:"stream"`
-	ResponseFormat *openAIResponseFormat  `json:"response_format,omitempty"`
+	Model           string                 `json:"model"`
+	Messages        []openAIRequestMessage `json:"messages"`
+	Stream          bool                   `json:"stream"`
+	ResponseFormat  *openAIResponseFormat  `json:"response_format,omitempty"`
+	ReasoningEffort string                 `json:"reasoning_effort,omitempty"`
 }
 
 type openAIResponseFormat struct {
@@ -229,6 +293,12 @@ func requestsJSONObject(system string) bool {
 
 // Chat 文生文：调用 OpenAI-compatible 接口
 func (l *LlamaProvider) Chat(system, user string) (string, error) {
+	return l.ChatContext(context.Background(), system, user)
+}
+
+// ChatContext 与 Chat 相同，但调用方取消（如浏览器放弃等待）时立即中止模型请求。
+// 超时和取消不重试：重试只会让用户再等一遍。
+func (l *LlamaProvider) ChatContext(ctx context.Context, system, user string) (string, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
@@ -236,12 +306,16 @@ func (l *LlamaProvider) Chat(system, user string) (string, error) {
 		}
 		started := time.Now()
 		log.Printf("[text-chat] provider=%q attempt=%d status=started input_chars=%d", l.name, attempt+1, len([]rune(system))+len([]rune(user)))
-		text, err := l.chatOnce(system, user, nil)
+		text, err := l.chatOnce(ctx, system, user, nil)
 		log.Printf("[text-chat] provider=%q attempt=%d elapsed=%s success=%t output_chars=%d", l.name, attempt+1, time.Since(started).Round(time.Millisecond), err == nil, len([]rune(text)))
 		if err == nil {
 			return text, nil
 		}
 		lastErr = err
+		if noTextRetry(ctx, err) {
+			log.Printf("[text-chat] provider=%q attempt=%d no_retry error=%v", l.name, attempt+1, err)
+			break
+		}
 	}
 	return "", lastErr
 }
@@ -255,10 +329,10 @@ func (l *LlamaProvider) ChatWithImages(system, user string, images []TextImage) 
 	if !l.SupportsImages() {
 		return "", ErrMultimodalUnsupported
 	}
-	return l.chatOnce(system, user, images)
+	return l.chatOnce(context.Background(), system, user, images)
 }
 
-func (l *LlamaProvider) chatOnce(system, user string, images []TextImage) (string, error) {
+func (l *LlamaProvider) chatOnce(parent context.Context, system, user string, images []TextImage) (string, error) {
 	cfg := l.Config()
 	if !cfg.Configured() {
 		return "", fmt.Errorf("尚未配置 llama.cpp 服务器地址和模型名，请在「平台设置」中填写")
@@ -282,7 +356,7 @@ func (l *LlamaProvider) chatOnce(system, user string, images []TextImage) (strin
 		messages = append(messages, openAIRequestMessage{Role: "user", Content: parts})
 	}
 
-	requestBody := openAIChatReq{Model: cfg.Model, Messages: messages, Stream: l.stream}
+	requestBody := openAIChatReq{Model: cfg.Model, Messages: messages, Stream: l.stream, ReasoningEffort: cfg.ReasoningEffort}
 	if wantsJSON {
 		// llama.cpp maps OpenAI JSON mode to a grammar-constrained sampler. This
 		// prevents ordinary Chinese names such as 雷/舒 from escaping a JSON string.
@@ -294,7 +368,32 @@ func (l *LlamaProvider) chatOnce(system, user string, images []TextImage) (strin
 	base = strings.TrimRight(base, "/")
 	endpoint := base + "/chat/completions"
 
-	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	var idle *time.Timer
+	if l.idle > 0 {
+		// 计时从发请求开始：等响应头也算空闲。
+		idle = time.AfterFunc(l.idle, func() { cancel(errTextIdleTimeout) })
+		defer idle.Stop()
+	}
+	if l.total > 0 {
+		total := time.AfterFunc(l.total, func() { cancel(errTextTotalTimeout) })
+		defer total.Stop()
+	}
+	// 超时或取消时把底层的 context canceled 换成能看懂的原因。
+	failed := func(err error) error {
+		switch cause := context.Cause(ctx); {
+		case errors.Is(cause, errTextIdleTimeout):
+			return textTimeoutError{fmt.Sprintf("%s已 %d 秒没有返回任何数据，已停止等待", l.name, int(l.idle.Seconds()))}
+		case errors.Is(cause, errTextTotalTimeout):
+			return textTimeoutError{fmt.Sprintf("%s单次调用超过 %d 秒上限，已停止；可在「平台设置」调低思考深度后重试", l.name, int(l.total.Seconds()))}
+		case parent.Err() != nil:
+			return parent.Err()
+		}
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -308,23 +407,33 @@ func (l *LlamaProvider) chatOnce(system, user string, images []TextImage) (strin
 
 	resp, err := l.httpc.Do(req)
 	if err != nil {
+		if reason := failed(nil); reason != nil {
+			return "", reason
+		}
 		return "", fmt.Errorf("调用%s接口失败: %w", l.name, err)
 	}
 	defer resp.Body.Close()
+	var respBody io.Reader = resp.Body
+	if idle != nil {
+		respBody = &idleReader{r: resp.Body, timer: idle, d: l.idle}
+	}
 
 	if resp.StatusCode != 200 {
-		data, _ := io.ReadAll(resp.Body)
+		data, _ := io.ReadAll(respBody)
 		return "", fmt.Errorf("%s接口返回 %d: %s", l.name, resp.StatusCode, truncateStr(string(data), 300))
 	}
 
 	var raw string
 	// 服务端可能忽略 stream 参数而返回普通 JSON，按实际 Content-Type 解析。
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-		if raw, err = readOpenAIChatStream(resp.Body, l.name); err != nil {
-			return "", err
+		if raw, err = readOpenAIChatStream(respBody, l.name); err != nil {
+			return "", failed(err)
 		}
 	} else {
-		data, _ := io.ReadAll(resp.Body)
+		data, err := io.ReadAll(respBody)
+		if err != nil {
+			return "", failed(fmt.Errorf("读取%s响应失败: %w", l.name, err))
+		}
 		var out openAIChatResp
 		if err := json.Unmarshal(data, &out); err != nil {
 			return "", fmt.Errorf("解析%s响应失败: %w", l.name, err)
@@ -464,6 +573,17 @@ func (f *TextProviderFactory) Name() string {
 // Chat 每次请求时读取当前 provider 配置，因此设置切换后无需重启或替换 ProjectService 引用。
 func (f *TextProviderFactory) Chat(system, user string) (string, error) {
 	return f.Create().Chat(system, user)
+}
+
+// ChatContext 让支持取消的 provider 随 ctx 中止；不支持的（火山）退回 Chat。
+func (f *TextProviderFactory) ChatContext(ctx context.Context, system, user string) (string, error) {
+	provider := f.Create()
+	if p, ok := provider.(interface {
+		ChatContext(context.Context, string, string) (string, error)
+	}); ok {
+		return p.ChatContext(ctx, system, user)
+	}
+	return provider.Chat(system, user)
 }
 
 // HealthCheck 检查当前配置选中的 provider。

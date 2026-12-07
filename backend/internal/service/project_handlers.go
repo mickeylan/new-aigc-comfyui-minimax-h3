@@ -98,6 +98,14 @@ func (s *Service) HandleUpdateSettings(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "text_provider 仅支持 llama、minimax_coding 或 volcano"})
 		return
 	}
+	if effort, ok := req[SettingMiniMaxReasoningEffort]; ok {
+		effort = strings.ToLower(strings.TrimSpace(effort))
+		if !ValidReasoningEffort(effort) {
+			c.JSON(400, gin.H{"error": "思考深度仅支持留空、low、medium、high、xhigh 或 max"})
+			return
+		}
+		req[SettingMiniMaxReasoningEffort] = effort
+	}
 	if mode, ok := req[SettingIndexTTSExecutionMode]; ok {
 		mode = strings.ToLower(strings.TrimSpace(mode))
 		if !validIndexTTSExecutionMode(mode) {
