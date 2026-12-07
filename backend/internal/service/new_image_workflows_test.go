@@ -23,6 +23,8 @@ func TestNewImageWorkflowsAreEmbedded(t *testing.T) {
 		"image_inpaint.json",
 		"image_remove_background.json",
 		"image_to_3d_hunyuan3d.json",
+		"image_to_3d_trellis2.json",
+		"mesh_multiview_projection.json",
 		"image_inpaint_krea2.json",
 		"image_segment_sam3.json",
 		"image_segment_sam3_matte.json",
@@ -68,6 +70,29 @@ func TestNewImageWorkflowsRender(t *testing.T) {
 			code: "image_to_3d_hunyuan3d",
 			params: map[string]any{
 				"image":    fileParam("character.png"),
+				"_task_id": "task-1",
+			},
+		},
+		{
+			file: "image_to_3d_trellis2.json",
+			code: "image_to_3d_trellis2",
+			params: map[string]any{
+				"image":    fileParam("character.png"),
+				"_task_id": "task-1",
+			},
+		},
+		{
+			file: "mesh_multiview_projection.json",
+			code: "mesh_multiview_projection",
+			params: map[string]any{
+				"front_view": fileParam("front.png"),
+				"side_view":  fileParam("side.png"),
+				"back_view":  fileParam("back.png"),
+				"model_file": "3d/task-0_00001_.glb [output]",
+				"target_x":   0.0, "target_y": 0.0, "target_z": 0.0,
+				"front_x": 0.0, "front_y": 0.0, "front_z": 1.7,
+				"side_x": -1.7, "side_y": 0.0, "side_z": 0.0,
+				"back_x": 0.0, "back_y": 0.0, "back_z": -1.7,
 				"_task_id": "task-1",
 			},
 		},

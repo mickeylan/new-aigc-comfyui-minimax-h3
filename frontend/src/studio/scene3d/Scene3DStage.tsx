@@ -148,6 +148,8 @@ import ProceduralAssetPanel from './ProceduralAssetPanel';
 import SetTemplatePanel from './SetTemplatePanel';
 import SceneDesignPanel from './SceneDesignPanel';
 import LocationGenerationPanel from "./LocationGenerationPanel";
+import MultiViewProjectionPanel, { type ProjectionSource, type ProjectionSubmission } from "./MultiViewProjectionPanel";
+import { annotatedOutputPath, projectionMeshOf } from "./multiViewProjection";
 import { storyboardSource, linkedStoryboardShot, captureStoryboardShot } from './storyboardLink';
 import type { LocationCaptureMode } from './locationGeneration';
 import { clonePosedContent, hidePoseEditorHelpers, isPoseEditorHelper } from "./posing/poseExport";
@@ -221,6 +223,8 @@ interface SceneObjectEntry {
   splat?: THREE.Object3D | null;
   /** 泼溅的来源地址（/api/output 或 /api/input）：场景存档要把字节内嵌，得先取回来。 */
   splatUrl?: string;
+  /** TRELLIS.2 生成的 GLB 在 ComfyUI 输出目录里的位置：三视角投影要在同一实例上读回原网格（ADR-0054）。 */
+  comfyOutput?: { modelFile: string; port: number };
 }
 
 function disposeSceneEntry(entry: SceneObjectEntry) {
@@ -572,8 +576,21 @@ async function uploadImage(blob: Blob, name: string) {
   return (await response.json()) as { task_id: string; name: string };
 }
 
-async function createImageTo3DTask(upload: { task_id: string; name: string }) {
-  const templateId = await findTemplateId("image_to_3d_hunyuan3d");
+/**
+ * 图生 3D 网格的引擎 → 模板 code。
+ * trellis2：1024 去背景输入、级联、重拓扑、UV 与 4096 贴图，细节好但慢（ADR-0054）；
+ * hunyuan3d：Hunyuan3D 2.1，快、无贴图，作为备选保留。
+ */
+const MESH_ENGINE_TEMPLATES = {
+  trellis2: "image_to_3d_trellis2",
+  hunyuan3d: "image_to_3d_hunyuan3d",
+} as const;
+type MeshEngine = keyof typeof MESH_ENGINE_TEMPLATES;
+/** TRELLIS.2 首次加载权重加四段采样，单次可超过 10 分钟。 */
+const MESH_TASK_TIMEOUT_MS: Record<MeshEngine, number> = { trellis2: 25 * 60 * 1000, hunyuan3d: TASK_TIMEOUT_MS };
+
+async function createImageTo3DTask(upload: { task_id: string; name: string }, engine: MeshEngine = "trellis2") {
+  const templateId = await findTemplateId(MESH_ENGINE_TEMPLATES[engine]);
   const response = await fetch("/api/tasks", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -700,9 +717,9 @@ async function createIdentityTransferTask(options: {
   return response.json() as Promise<{ task_id: string }>;
 }
 
-async function waitForTask(taskId: string) {
+async function waitForTask(taskId: string, timeoutMs = TASK_TIMEOUT_MS) {
   const started = Date.now();
-  while (Date.now() - started < TASK_TIMEOUT_MS) {
+  while (Date.now() - started < timeoutMs) {
     const response = await fetch(`/api/tasks/${taskId}`);
     if (!response.ok) throw new Error(`查询任务失败：${response.status}`);
     const task = await response.json();
@@ -713,6 +730,18 @@ async function waitForTask(taskId: string) {
     await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
   }
   throw new Error("任务超时");
+}
+
+/** 任务第一个结果文件若是 GLB，换成 Load3DAdvanced 的 output 路径并带上实例端口；没有端口就无法回到同一实例。 */
+function taskComfyOutput(task: { port?: number | null; result_files?: string }) {
+  if (!task.port) return undefined;
+  try {
+    const first = (JSON.parse(task.result_files || "[]") as { filename?: string; subfolder?: string }[]).find((file) => file.filename);
+    const modelFile = first ? annotatedOutputPath(first) : null;
+    return modelFile ? { modelFile, port: task.port } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function taskResultUrl(task: {
@@ -1018,6 +1047,10 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
   const [identityPrompt, setIdentityPrompt] = useState(DEFAULT_IDENTITY_PROMPT);
   // 图生 3D 世界的抠图引擎，默认 RMBG-3.0 软 matte。
   const [splatMatteEngine, setSplatMatteEngine] = useState<SplatMatteEngine>("rmbg3");
+  // 图生 3D 网格引擎，默认 TRELLIS.2（带贴图），混元保留为快速备选。
+  const [meshEngine, setMeshEngine] = useState<MeshEngine>("trellis2");
+  // 三视角投影贴图的源模型；非空即打开面板。
+  const [projectionSource, setProjectionSource] = useState<(ProjectionSource & { entryId: string }) | null>(null);
   // 泼溅细节上限：凭 LoD 按屏幕尺寸挑 splat，而不是硬砍尾部。
   // 数字 = 用户手选的档位；"auto" = 交给帧率守护。
   const [splatDetail, setSplatDetail] = useState<number | "auto">("auto");
@@ -1726,7 +1759,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     const gltf = await new GLTFLoader().loadAsync(url);
     if (epoch !== sceneEpochRef.current || !sceneRef.current) { disposeSceneEntry({ id: '', name: '', object: gltf.scene }); return; }
     gltf.scene.animations = gltf.animations;
-    addObject(gltf.scene, name);
+    return addObject(gltf.scene, name);
   };
 
   // 泼溅：Spark 自己解码，拿到 mesh 后交给 addObject 统一做归一化与列表登记。
@@ -2094,17 +2127,65 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
     setStatus("");
     try {
       const upload = await uploadImage(file, `scene-ref-${Date.now()}.png`);
-      const task = await createImageTo3DTask(upload);
-      setBusy("正在生成 3D 模型，等待 ComfyUI 返回…");
-      const finished = await waitForTask(task.task_id);
+      const task = await createImageTo3DTask(upload, meshEngine);
+      setBusy(meshEngine === "trellis2" ? "正在用 TRELLIS.2 生成带贴图的 3D 模型（约 4–10 分钟）…" : "正在生成 3D 模型，等待 ComfyUI 返回…");
+      const finished = await waitForTask(task.task_id, MESH_TASK_TIMEOUT_MS[meshEngine]);
       if (epoch !== sceneEpochRef.current || !sceneRef.current) throw new Error(`任务 ${task.task_id} 已返回，但原场景已关闭或替换；未放入新场景`);
       const url = taskResultUrl(finished);
       if (!url) throw new Error("任务没有 GLB 输出");
       setBusy("正在加载生成结果…");
-      await loadUrl(url, `hunyuan3d-${task.task_id}.glb`);
-      setStatus("3D 生成完成");
+      const entry = await loadUrl(url, `${meshEngine}-${task.task_id}.glb`);
+      if (entry && meshEngine === "trellis2") entry.comfyOutput = taskComfyOutput(finished);
+      setStatus(meshEngine === "trellis2" && entry?.comfyOutput ? "3D 生成完成；可在「AI 生成」里用设定图做三视角投影贴图" : "3D 生成完成");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      operation.finish(); setBusy(null);
+    }
+  };
+
+  // 三视角投影：只接 TRELLIS.2 生成、还记得 ComfyUI 输出位置的模型；网格取 GLB 自身坐标，不含场景归一化。
+  const openProjection = () => {
+    const entry = objectsRef.current.find(item => item.id === selectedIdRef.current);
+    if (!entry?.comfyOutput) { setError("请先选中一个用 TRELLIS.2 生成的模型（投影要在生成它的 ComfyUI 实例上读回原网格）"); return; }
+    const root = entry.object.children[0];
+    const mesh = root ? projectionMeshOf(root) : null;
+    if (!mesh) { setError("选中的模型没有可投影的网格"); return; }
+    setError(null);
+    setProjectionSource({ entryId: entry.id, name: entry.name, mesh, ...entry.comfyOutput });
+  };
+
+  const runProjection = async ({ views, params }: ProjectionSubmission) => {
+    const source = projectionSource;
+    if (!source) throw new Error("投影源模型已关闭");
+    const operation = operationsRef.current.start("正在做三视角投影贴图…");
+    const epoch = sceneEpochRef.current;
+    setBusy("正在上传对齐后的三视图…");
+    try {
+      const stamp = Date.now();
+      const files: Record<string, { task_id: string; name: string }[]> = {};
+      for (const view of ["front", "side", "back"] as const) files[`${view}_view`] = [await uploadImage(views[view], `projection-${view}-${stamp}.png`)];
+      const templateId = await findTemplateId("mesh_multiview_projection");
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template_id: templateId, prompt: "", params, files }),
+      });
+      if (!response.ok) throw new Error(`创建投影任务失败：${response.status} ${await response.text()}`);
+      const task = await response.json() as { task_id: string };
+      setBusy("正在把设定图投影进 UV 贴图（约 1–3 分钟）…");
+      const finished = await waitForTask(task.task_id);
+      if (epoch !== sceneEpochRef.current || !sceneRef.current) throw new Error(`任务 ${task.task_id} 已返回，但原场景已关闭或替换；未放入新场景`);
+      const url = taskResultUrl(finished);
+      if (!url) throw new Error("投影任务没有 GLB 输出");
+      setBusy("正在加载投影结果…");
+      const entry = await loadUrl(url, `${source.name.replace(/\.glb$/i, "")}-投影.glb`);
+      if (!entry) return;
+      entry.comfyOutput = taskComfyOutput(finished);
+      // 新模型摆在原模型旁边便于对比；原模型不动。
+      const original = objectsRef.current.find(item => item.id === source.entryId);
+      if (original) { entry.object.position.copy(original.object.position); entry.object.position.x += 1.2; entry.object.updateMatrixWorld(true); }
+      setStatus("三视角投影完成，已作为新模型加入；原模型未改动");
     } finally {
       operation.finish(); setBusy(null);
     }
@@ -5011,6 +5092,7 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
         }}
       />
 
+      {projectionSource && <MultiViewProjectionPanel key={projectionSource.entryId} source={projectionSource} disabled={Boolean(busy)} close={() => setProjectionSource(null)} submit={runProjection} />}
       {locationGenerationOpen && <LocationGenerationPanel key={studioContext ? `${studioContext.projectId}:${studioContext.sceneId}` : 'unbound'} context={studioContext} disabled={Boolean(busy)} close={() => setLocationGenerationOpen(false)} waitForTask={waitForTask} capture={(mode) => captureLocationSnapshot(mode, undefined, clayCastMaterials)} captureShot={(mode, context, shotId) => captureLocationSnapshot(mode, { context, shotId }, clayCastMaterials)} />}
       <div className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-2 border-b border-white/10 bg-[#101014]/95 px-3 backdrop-blur">
         <button
@@ -5049,17 +5131,41 @@ export default function Scene3DStage({ exitTo = "/studio/draw", context }: Scene
             AI 生成 ▾
           </summary>
           <div className="absolute left-0 top-full z-50 mt-1 w-80 space-y-2 rounded-lg border border-white/15 bg-[#16171c] p-3 shadow-2xl">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="flex-1 rounded-md border border-sky-400/40 px-3 py-1.5 text-left text-sm text-sky-200 hover:bg-sky-400/10 disabled:opacity-50"
+                onClick={() => {
+                  closeAiMenu();
+                  imageInputRef.current?.click();
+                }}
+                disabled={Boolean(busy)}
+                title={meshEngine === "trellis2" ? "参考图 → TRELLIS.2 → 带 UV 贴图的 GLB 网格模型" : "参考图 → Hunyuan3D → GLB 网格模型（无贴图）"}
+              >
+                AI 图生 3D
+              </button>
+              <select
+                value={meshEngine}
+                onChange={(event) => setMeshEngine(event.target.value as MeshEngine)}
+                disabled={Boolean(busy)}
+                title="图生 3D 引擎：TRELLIS.2 精细带贴图但慢，混元快但无贴图"
+                className="h-9 rounded-md border border-sky-400/30 bg-white/5 px-2 text-sm text-sky-100 disabled:opacity-50"
+              >
+                <option value="trellis2">TRELLIS.2</option>
+                <option value="hunyuan3d">混元 3D</option>
+              </select>
+            </div>
             <button
               type="button"
               className="w-full rounded-md border border-sky-400/40 px-3 py-1.5 text-left text-sm text-sky-200 hover:bg-sky-400/10 disabled:opacity-50"
               onClick={() => {
                 closeAiMenu();
-                imageInputRef.current?.click();
+                openProjection();
               }}
               disabled={Boolean(busy)}
-              title="参考图 → Hunyuan3D → GLB 网格模型"
+              title="选中 TRELLIS.2 模型 → 用角色设定图的正/侧/背格对齐后投影进 UV 贴图，结果作为新模型加入"
             >
-              AI 图生 3D
+              设定图三视角投影贴图
             </button>
             <div className="flex items-center gap-2">
               <button
