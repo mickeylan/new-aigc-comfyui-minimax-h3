@@ -58,6 +58,15 @@ export function cameraParams(cameras: ProjectionCamera[]): Record<string, number
   return params;
 }
 
+/**
+ * 镜像侧面：侧面相机关于包围盒中心的 X 镜像（+X），模板用它投影水平翻转后的侧面视图。
+ * 角色朝 +Z、左右沿 X，只有左右对称的服饰才成立；mirror_side=0 时模板把这一视图的掩膜清零。
+ */
+export function mirrorCameraParams(cameras: ProjectionCamera[], enabled: boolean): Record<string, number> {
+  const side = cameras.find(camera => camera.view === "side")!;
+  return { mirror_x: 2 * side.target[0] - side.eye[0], mirror_y: side.eye[1], mirror_z: side.eye[2], mirror_side: enabled ? 1 : 0 };
+}
+
 export interface Mask { width: number; height: number; data: Uint8Array }
 
 /**
@@ -189,12 +198,12 @@ function maskBounds(mask: Mask) {
   return x1 < 0 ? null : { x0, y0, x1, y1 };
 }
 
-/** silhouette 为 N×N 剪影（代表 VIEW_SIZE 画布缩到 N），source 为设定图该格的前景掩膜。 */
-export function placementIoU(silhouette: Mask, source: Mask, placement: Omit<ViewPlacement, "iou">): number {
+/** silhouette 为 N×N 剪影（代表 VIEW_SIZE 画布缩到 N），source 为设定图该格的前景掩膜；rows 限定只算剪影的这几行（含两端）。 */
+export function placementIoU(silhouette: Mask, source: Mask, placement: Omit<ViewPlacement, "iou">, rows?: [number, number]): number {
   const n = silhouette.width;
   const k = n / VIEW_SIZE;
   let inter = 0, union = 0;
-  for (let y = 0; y < n; y++) {
+  for (let y = rows ? Math.max(0, rows[0]) : 0; y <= (rows ? Math.min(n - 1, rows[1]) : n - 1); y++) {
     const sy = Math.floor(((y + 0.5) / k - placement.dy) / placement.scale);
     for (let x = 0; x < n; x++) {
       let sx = Math.floor(((x + 0.5) / k - placement.dx) / placement.scale);
@@ -246,6 +255,100 @@ export function fitView(silhouette: Mask, source: Mask, allowMirror = false): Vi
 
 /** 低于这个 IoU 的视图多半裁错格或朝向不对，确认前要提示。 */
 export const LOW_IOU = 0.7;
+
+/** 头部带：剪影顶端往下这一比例的高度单独对齐。设定图的头身比和 TRELLIS 网格常不一致，全身拟合被袍子带偏后，侧脸会投到面颊上形成重影。 */
+export const HEAD_BAND = 0.16;
+/** 头部单独对齐的 IoU 至少高出全身摆放这么多才采用，免得无谓地在颈部多一道过渡。 */
+export const HEAD_MIN_GAIN = 0.05;
+/** 头部摆放往下过渡到全身摆放的羽化高度（VIEW_SIZE 画布像素）。 */
+export const HEAD_FEATHER = 40;
+
+/** 头部单独的摆放：画布 endY 及以上用它，往下 HEAD_FEATHER 内渐变回全身摆放。iou 只算头部带，bodyIoU 为全身摆放在同一带内的值。 */
+export interface HeadPlacement extends ViewPlacement { endY: number; bodyIoU: number }
+
+/** 以画布点 (cx, cy) 为中心把摆放再缩放 ds 并平移 (ox, oy)。 */
+function scaleAbout(p: Omit<ViewPlacement, "iou">, cx: number, cy: number, ds: number, ox: number, oy: number): Omit<ViewPlacement, "iou"> {
+  return { scale: p.scale * ds, mirror: p.mirror, dx: cx - (cx - p.dx) * ds + ox, dy: cy - (cy - p.dy) * ds + oy };
+}
+
+/**
+ * 在全身摆放附近只按头部带重新拟合（缩放 ±15%、平移 ±60px，再细搜），镜像沿用全身结果。
+ * 提升不足 HEAD_MIN_GAIN 时返回 null，表示头部沿用全身摆放。
+ */
+export function fitHead(silhouette: Mask, source: Mask, body: ViewPlacement): HeadPlacement | null {
+  const r = maskBounds(silhouette);
+  if (!r) return null;
+  const n = silhouette.width, k = n / VIEW_SIZE;
+  const rows: [number, number] = [r.y0, Math.round(r.y0 + (r.y1 - r.y0) * HEAD_BAND)];
+  let x0 = n, x1 = -1;
+  for (let y = rows[0]; y <= rows[1]; y++) for (let x = 0; x < n; x++) if (silhouette.data[y * n + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+  const cx = (x0 + x1 + 1) / 2 / k, cy = (rows[0] + rows[1] + 1) / 2 / k;
+  const bodyIoU = placementIoU(silhouette, source, body, rows);
+  let best: ViewPlacement = { ...body, iou: bodyIoU };
+  for (let i = -6; i <= 6; i++) for (let ox = -10; ox <= 10; ox++) for (let oy = -10; oy <= 10; oy++) {
+    const candidate = scaleAbout(body, cx, cy, 1 + i * 0.025, ox * 6, oy * 6);
+    const iou = placementIoU(silhouette, source, candidate, rows);
+    if (iou > best.iou) best = { ...candidate, iou };
+  }
+  const coarse = best;
+  for (let i = -2; i <= 2; i++) for (let ox = -3; ox <= 3; ox++) for (let oy = -3; oy <= 3; oy++) {
+    const candidate = scaleAbout(coarse, cx, cy, 1 + i * 0.006, ox * 2, oy * 2);
+    const iou = placementIoU(silhouette, source, candidate, rows);
+    if (iou > best.iou) best = { ...candidate, iou };
+  }
+  if (best.iou - bodyIoU < HEAD_MIN_GAIN) return null;
+  return { ...best, endY: (rows[1] + 1) / k, bodyIoU };
+}
+
+/**
+ * 「脸部只用正面投影」：侧面剪影头部带（HEAD_BAND）的前半，即画面右侧 +Z 朝脸的一半。剪影与相机像素一一对应，
+ * 所以这块就是网格上的侧脸、耳侧与耳坠；侧面视图在这里不参与烘焙，交给正面（掠射处回落到 TRELLIS 原贴图），
+ * 避免侧脸与正脸在面颊上接缝、发丝投成暗纹。
+ */
+export function sideFaceExclusion(silhouette: Mask): Mask {
+  const n = silhouette.width;
+  const data = new Uint8Array(n * silhouette.height);
+  const r = maskBounds(silhouette);
+  if (!r) return { width: n, height: silhouette.height, data };
+  const y1 = Math.round(r.y0 + (r.y1 - r.y0) * HEAD_BAND);
+  let x0 = n, x1 = -1;
+  for (let y = r.y0; y <= y1; y++) for (let x = 0; x < n; x++) if (silhouette.data[y * n + x]) { if (x < x0) x0 = x; if (x > x1) x1 = x; }
+  const mid = Math.floor((x0 + x1 + 1) / 2);
+  for (let y = r.y0; y <= y1; y++) data.fill(1, y * n + mid, (y + 1) * n);
+  return { width: n, height: silhouette.height, data };
+}
+
+/** 手动排除笔刷：在 mask 上以 (cx, cy) 为圆心、radius 为半径涂 1，返回新掩膜（不改原对象）。 */
+export function paintMask(mask: Mask, cx: number, cy: number, radius: number): Mask {
+  const data = mask.data.slice();
+  for (let y = Math.max(0, Math.floor(cy - radius)); y <= Math.min(mask.height - 1, Math.ceil(cy + radius)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - radius)); x <= Math.min(mask.width - 1, Math.ceil(cx + radius)); x++) {
+      if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= radius * radius) data[y * mask.width + x] = 1;
+    }
+  }
+  return { width: mask.width, height: mask.height, data };
+}
+
+/** 同尺寸掩膜取并集；全为空时返回 null，表示该视图不排除任何像素。 */
+export function unionMasks(...masks: (Mask | null | undefined)[]): Mask | null {
+  const present = masks.filter((m): m is Mask => !!m);
+  if (!present.length) return null;
+  const data = new Uint8Array(present[0].data.length);
+  for (const m of present) for (let i = 0; i < data.length; i++) data[i] |= m.data[i];
+  return data.some(v => v) ? { width: present[0].width, height: present[0].height, data } : null;
+}
+
+/**
+ * 画布第 y 行（像素中心）该用哪个摆放：endY 及以上用头部摆放，往下 HEAD_FEATHER 内把缩放、平移逐行插值到全身摆放，
+ * 合成与叠加预览都按它。不能两层半透明叠加：两种缩放下的嘴和下巴会错开成重影（ADR-0054）。
+ */
+export function placementAtRow(body: ViewPlacement, head: HeadPlacement | null, y: number): ViewPlacement {
+  if (!head || y + 0.5 <= head.endY) return head ?? body;
+  const t = (y + 0.5 - head.endY) / HEAD_FEATHER;
+  if (t >= 1) return body;
+  const mix = (a: number, b: number) => a + (b - a) * t;
+  return { ...body, scale: mix(head.scale, body.scale), dx: mix(head.dx, body.dx), dy: mix(head.dy, body.dy) };
+}
 
 export interface ProjectionMesh { positions: Float32Array; indices: Uint32Array; box: MeshBox }
 

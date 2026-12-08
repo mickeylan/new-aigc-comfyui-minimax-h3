@@ -71,7 +71,75 @@ it("detects the three sheet panels, fits them, and gates baking behind explicit 
     expect(payload.params.front_z).toBeGreaterThan(0);
     expect(payload.params.side_x).toBeLessThan(0);
     expect(payload.params.back_z).toBeLessThan(0);
+    expect(payload.params.mirror_side).toBe(0);
     expect(host.textContent).toContain("原模型未改动");
+  });
+});
+
+it("keeps the mirrored side view opt-in, warns about asymmetric outfits and re-requires review", async () => {
+  await fixture(async (host, submit, compose) => {
+    const mirror = () => host.querySelector('input[aria-label="镜像侧面"]') as HTMLInputElement;
+    expect(mirror().checked).toBe(false);
+    expect(host.textContent).not.toContain("仅适合左右对称的服饰");
+    await chooseSheet(host);
+    await click(host, "对齐预览"); await settle();
+    const review = () => host.querySelector('input[aria-label="确认三视角对齐"]') as HTMLInputElement;
+    await act(async () => review().click());
+    await act(async () => mirror().click());
+    expect(host.textContent).toContain("仅适合左右对称的服饰");
+    // 切换镜像会改变投影结果，之前的人工确认作废
+    expect(review().checked).toBe(false);
+    expect(button(host, "投影烘焙并加入新模型").disabled).toBe(true);
+    await act(async () => review().click());
+    await click(host, "投影烘焙并加入新模型"); await settle();
+    // 镜像视图由模板翻转侧面得到：仍只合成、上传三张
+    expect(compose).toHaveBeenCalledTimes(3);
+    const payload = submit.mock.calls[0][0];
+    expect(Object.keys(payload.views)).toEqual(["front", "side", "back"]);
+    expect(payload.params.mirror_side).toBe(1);
+    expect(payload.params.mirror_x).toBeCloseTo(-payload.params.side_x);
+    expect(payload.params.mirror_z).toBe(payload.params.side_z);
+  });
+});
+
+it("keeps face-front-only opt-in, excludes the side view's face half when enabled and lets the user paint extra exclusions", async () => {
+  await fixture(async (host, submit, compose) => {
+    const faceOnly = () => host.querySelector('input[aria-label="脸部只用正面"]') as HTMLInputElement;
+    expect(faceOnly().checked).toBe(false);
+    await chooseSheet(host);
+    await click(host, "对齐预览"); await settle();
+    const review = () => host.querySelector('input[aria-label="确认三视角对齐"]') as HTMLInputElement;
+    await act(async () => review().click());
+    await click(host, "投影烘焙并加入新模型"); await settle();
+    // 合成参数第 5 个是排除掩膜：默认三视图都没有
+    const exclusion = (call: number) => compose.mock.calls[call][4] as { data: Uint8Array } | null;
+    expect([exclusion(0), exclusion(1), exclusion(2)]).toEqual([null, null, null]);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    // 打开脸部只用正面：确认作废；只有侧面带排除掩膜（头部朝脸的一半）
+    await act(async () => review().click());
+    await act(async () => faceOnly().click());
+    expect(review().checked).toBe(false);
+    await act(async () => review().click());
+    compose.mockClear();
+    await click(host, "投影烘焙并加入新模型"); await settle();
+    expect(exclusion(0)).toBeNull();
+    expect(exclusion(1)!.data.some(v => v)).toBe(true);
+    expect(exclusion(2)).toBeNull();
+
+    // 在正面预览上涂一笔：确认作废，正面也带上排除掩膜
+    await act(async () => (host.querySelector('input[aria-label="涂抹排除"]') as HTMLInputElement).click());
+    const canvas = host.querySelector('canvas[aria-label="正面对齐预览"]') as HTMLCanvasElement;
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100, x: 0, y: 0, toJSON: () => ({}) });
+    await act(async () => { canvas.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 20 })); });
+    await act(async () => { canvas.dispatchEvent(new MouseEvent("pointerup", { bubbles: true })); });
+    expect(review().checked).toBe(false);
+    expect(button(host, "清除涂抹")).toBeTruthy();
+    await act(async () => review().click());
+    compose.mockClear();
+    await click(host, "投影烘焙并加入新模型"); await settle();
+    expect(exclusion(0)!.data.some(v => v)).toBe(true);
+    expect(exclusion(1)!.data.some(v => v)).toBe(true);
   });
 });
 

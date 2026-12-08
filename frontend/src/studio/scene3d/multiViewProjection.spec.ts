@@ -3,8 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   annotatedOutputPath,
   cameraParams,
+  mirrorCameraParams,
   detectSheetViews,
+  paintMask,
+  sideFaceExclusion,
+  unionMasks,
+  fitHead,
   fitView,
+  HEAD_FEATHER,
+  placementAtRow,
   placementIoU,
   projectionCameras,
   projectionMeshOf,
@@ -55,6 +62,19 @@ describe("multiViewProjection", () => {
     expect(back.right).toEqual([-1, 0, 0]);
     const params = cameraParams(cameras);
     expect(Object.keys(params).sort()).toEqual(["back_x", "back_y", "back_z", "front_x", "front_y", "front_z", "side_x", "side_y", "side_z", "target_x", "target_y", "target_z"]);
+  });
+
+  it("mirrors the side camera across the box center on X and defaults the mirrored view off", () => {
+    const cameras = projectionCameras({ min: [0.1, -0.5, -0.1], max: [0.5, 0.5, 0.3] });
+    const side = cameras[1];
+    const off = mirrorCameraParams(cameras, false);
+    expect(off.mirror_side).toBe(0);
+    expect(mirrorCameraParams(cameras, true).mirror_side).toBe(1);
+    // 与侧面相机关于中心 x=0.3 对称，距离相同、高度与深度不变
+    expect(off.mirror_x - side.target[0]).toBeCloseTo(side.target[0] - side.eye[0]);
+    expect(off.mirror_x).toBeGreaterThan(side.target[0]);
+    expect(off.mirror_y).toBe(side.eye[1]);
+    expect(off.mirror_z).toBe(side.eye[2]);
   });
 
   it("rasterizes the front and side silhouettes at the projected size", () => {
@@ -115,6 +135,71 @@ describe("multiViewProjection", () => {
     for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) source.data[y * n + x] = silhouette.data[y * n + (n - 1 - x)];
     expect(fitView(silhouette, source, true)!.mirror).toBe(true);
     expect(fitView(silhouette, source, true)!.iou).toBeGreaterThan(fitView(silhouette, source, false)!.iou);
+  });
+
+  it("refits the head band on its own when the sheet's head proportion differs from the mesh", () => {
+    // 剪影：头（20×20，行 10–29）+ 身体（40×90，行 30–119）；设定图身体同样大小，但头偏右 5px 且大一圈（22×22），
+    // 偏差在 fitHead 的搜索范围内（画布 ±60px、±15%）。
+    const n = 128;
+    const silhouette: Mask = { width: n, height: n, data: new Uint8Array(n * n) };
+    for (let y = 10; y < 30; y++) for (let x = 54; x < 74; x++) silhouette.data[y * n + x] = 1;
+    for (let y = 30; y < 120; y++) for (let x = 44; x < 84; x++) silhouette.data[y * n + x] = 1;
+    const source: Mask = { width: n, height: n, data: new Uint8Array(n * n) };
+    for (let y = 8; y < 30; y++) for (let x = 58; x < 80; x++) source.data[y * n + x] = 1;
+    for (let y = 30; y < 120; y++) for (let x = 44; x < 84; x++) source.data[y * n + x] = 1;
+    const body = fitView(silhouette, source)!;
+    const head = fitHead(silhouette, source, body)!;
+    expect(head).not.toBeNull();
+    expect(head.iou).toBeGreaterThan(head.bodyIoU + 0.2);
+    expect(head.iou).toBeGreaterThan(0.8);
+    // 头部带结束在剪影高度的 16% 处（画布坐标）
+    expect(head.endY).toBeCloseTo((10 + Math.round(109 * 0.16) + 1) * 8);
+    expect(placementAtRow(body, head, 0)).toBe(head);
+    // 过渡带内逐行插值缩放与平移（不是两层半透明叠加），过完 HEAD_FEATHER 才回到全身摆放
+    const mid = placementAtRow(body, head, head.endY + HEAD_FEATHER / 2 - 0.5);
+    expect(mid.scale).toBeCloseTo((head.scale + body.scale) / 2);
+    expect(mid.dx).toBeCloseTo((head.dx + body.dx) / 2);
+    expect(mid.dy).toBeCloseTo((head.dy + body.dy) / 2);
+    expect(mid.mirror).toBe(body.mirror);
+    expect(placementAtRow(body, head, head.endY + HEAD_FEATHER)).toBe(body);
+    expect(placementAtRow(body, null, 0)).toBe(body);
+  });
+
+  it("keeps the full-body placement for the head when refitting gains little", () => {
+    const { positions, indices } = box();
+    const [front] = projectionCameras({ min: [-0.2, -0.5, -0.1], max: [0.2, 0.5, 0.1] });
+    const silhouette = rasterizeSilhouette(positions, indices, front, 128);
+    const source: Mask = { width: 80, height: 120, data: new Uint8Array(80 * 120) };
+    for (let y = 5; y < 100; y++) for (let x = 6; x < 44; x++) source.data[y * 80 + x] = 1;
+    expect(fitHead(silhouette, source, fitView(silhouette, source)!)).toBeNull();
+  });
+
+  it("excludes only the face-side half of the side view's head band", () => {
+    // 侧面剪影：头（行 10–29，x 54–73）+ 身体（行 30–119，x 44–83）；+Z 朝脸在画面右侧。
+    const n = 128;
+    const silhouette: Mask = { width: n, height: n, data: new Uint8Array(n * n) };
+    for (let y = 10; y < 30; y++) for (let x = 54; x < 74; x++) silhouette.data[y * n + x] = 1;
+    for (let y = 30; y < 120; y++) for (let x = 44; x < 84; x++) silhouette.data[y * n + x] = 1;
+    const ex = bounds(sideFaceExclusion(silhouette));
+    // 头部带到剪影高度 16% 为止；横向从头部带剪影中线到画布右缘
+    expect(ex.y0).toBe(10);
+    expect(ex.y1).toBe(10 + Math.round(109 * 0.16));
+    expect(ex.x0).toBe(64);
+    expect(ex.x1).toBe(n - 1);
+    expect(bounds(sideFaceExclusion({ width: 8, height: 8, data: new Uint8Array(64) })).count).toBe(0);
+  });
+
+  it("paints exclusion brushes and unions masks without mutating inputs", () => {
+    const empty: Mask = { width: 16, height: 16, data: new Uint8Array(256) };
+    const painted = paintMask(empty, 8, 8, 2);
+    expect(bounds(empty).count).toBe(0);
+    const b = bounds(painted);
+    expect([b.x0, b.x1, b.y0, b.y1]).toEqual([6, 9, 6, 9]);
+    expect(unionMasks(null, undefined)).toBeNull();
+    expect(unionMasks(empty)).toBeNull();
+    const other = paintMask(empty, 1, 1, 1);
+    const u = unionMasks(painted, null, other)!;
+    expect(bounds(u).count).toBe(bounds(painted).count + bounds(other).count);
   });
 
   it("returns null for an empty silhouette or empty figure", () => {
